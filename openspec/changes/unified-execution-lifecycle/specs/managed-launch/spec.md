@@ -100,7 +100,7 @@ When a verified registration presents a session inconsistent with its own reserv
 ## MODIFIED Requirements
 
 ### Requirement: A subject separates its granted claim from its reservation
-A subject SHALL have at most one current granted claim and one exclusive reserved claim. Reserving a successor SHALL preserve the incumbent's grant and block competing reservations and grants. Only the reserved registration MAY fulfil the reservation, after the incumbent releases. Grant SHALL transition the reserved claim to granted and update derived resolution under serialisation. Cancellation SHALL remove only the matching reservation without changing an incumbent grant. Fresh launches without a preassigned subject SHALL reserve no claim.
+A subject SHALL have at most one current granted claim and one exclusive reserved claim. Reserving a successor SHALL preserve the incumbent's grant and block competing reservations and grants. Only the reserved registration MAY fulfil the reservation, after the incumbent releases; its grant SHALL make that claim current in one serialised transition. Cancellation SHALL remove only the matching reservation. A fresh launch without a preassigned subject SHALL reserve no claim.
 
 #### Scenario: A second reservation
 - **WHEN** a subject has a reserved successor and another launch tries to reserve it
@@ -139,7 +139,7 @@ A subject SHALL have at most one current granted claim and one exclusive reserve
 - **THEN** both standings are recovered distinctly without dispatching lifecycle effects during replay
 
 ### Requirement: The daemon withdraws a launch that never presents
-Radar SHALL withdraw an unpresented managed launch after a fixed ceiling measured from its recorded execution reservation: stop the captured process through its verified scope, close its verified launch-owned pane, and record the reason on the execution. The ceiling SHALL NOT be a request parameter. Withdrawal SHALL finalise its registration through shared cleanup, settle its outstanding claims, preserve other registrations' grants and never restore authority to an exited predecessor. A settled withdrawal SHALL NOT repeat its effects.
+Radar SHALL withdraw an unpresented managed launch after a fixed, non-configurable ceiling from its recorded execution reservation: stop the captured process through its verified scope, close its verified launch-owned pane and record the reason. Withdrawal SHALL finalise the registration through shared cleanup, settle its outstanding claims, preserve other registrations' grants, never restore an exited predecessor's authority, and not repeat once settled.
 
 #### Scenario: A child never presents
 - **WHEN** a launched process has not presented within the ceiling

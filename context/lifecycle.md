@@ -517,3 +517,22 @@ The published execution carries one `phase` (`pending`, `starting`, `running`, `
 
 **Reason:** each reader combined the two, and one that read the state alone showed an ended execution as unresolved.
 
+## An execution no subject holds is restarted by its process fence
+
+**Id:** 3f1c9a52-7d0e-4b8a-9e61-2a5c0d7b4e18
+**Type:** decision
+**Status:** active
+**Evidence:** confirmed
+**Source:** maintainer rulings on the subject-less restart (per-pane execution restart, relaunch recipe, one restart operation)
+**Verification:** corroborated — `a_restart_names_one_execution_by_its_pane_process_and_presenter`, `a_relaunch_resumes_its_last_session_unless_the_recorded_argv_names_one`, `restarting_an_agent_without_a_subject_names_its_execution`
+
+A registration whose subject does not resolve is restarted by naming its registration, process incarnation and pane. The daemon finds exactly one bound execution in that pane holding that process and presenter, refuses one that still holds a live claim, verifies the serving generation, stops the process with a verified exit, and relaunches the recorded program in the same pane as a tracked launch with no successor subject.
+
+**Reason:** a subject is the only identity restart had, so an agent whose claim split across two subjects after a session switch could not be restarted. The execution is the process that is actually running, and the pane fence is what the operator saw.
+
+**Rejected alternative:** a separate `lifecycle.restart_execution` method. Rejected: one restart operation with one fence keeps the admission and replay path shared.
+
+**Rejected alternative:** reserve a successor subject for the relaunch. Rejected: the subject is already held by no live attachment, and a reserved claim with no session would hold the subject without a presenter.
+
+**Revisit when:** a relaunched program's session cannot be resumed from its recorded argv, or the pane's server generation can no longer be verified before the stop.
+

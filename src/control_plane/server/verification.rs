@@ -553,7 +553,7 @@ fn own_pane(
 pub(super) fn reusable_pane(
     core: &Arc<Mutex<Core>>,
     backend: &Arc<dyn RuntimeProvider>,
-    key: &ClaimId,
+    registration_id: &crate::identity::RegistrationId,
     anchor: &str,
     stopping: &Arc<AtomicBool>,
     budget: &Arc<VerificationBudget>,
@@ -562,16 +562,12 @@ pub(super) fn reusable_pane(
         let core = locked(core);
         (Arc::clone(&core.registry), Arc::clone(&core.verifier))
     };
-    let claim = subjects::read_claim(&registry, key).ok()??;
-    let (pane, instance) = own_pane(
-        claim.process.origin,
-        claim.process.placement.as_ref(),
-        anchor,
-    )?;
+    let process = subjects::read_process(&registry, registration_id).ok()??;
+    let (pane, instance) = own_pane(process.origin, process.placement.as_ref(), anchor)?;
     if serving_identity(backend, &verifier, stopping, budget).as_ref() != Some(&instance) {
         return None;
     }
-    subjects::await_completion(&registry, &claim.process.registration_id);
+    subjects::await_completion(&registry, &process.registration_id);
     let inventory = bounded_inventory(
         backend,
         stopping,

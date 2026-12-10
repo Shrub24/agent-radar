@@ -1610,7 +1610,9 @@ fn subject_ids_after(
     Ok(ids.into_iter().take(limit).collect())
 }
 
-/// Lists one current attachment per subject, ordered by subject id.
+/// Lists the live attachment of each subject, ordered by subject id. A subject
+/// whose attachment was released is detached and is not listed: its execution
+/// may now hold another subject, and listing both would name it twice.
 pub fn list_subjects_after(
     registry: &Registry,
     after: Option<&str>,
@@ -1625,7 +1627,9 @@ pub fn list_subjects_after(
         }
         for record in page {
             after = Some(record.subject_id.to_string());
-            if let Some(claim) = current_attachment(registry, &record.subject_id)? {
+            if let Some(claim) = current_attachment(registry, &record.subject_id)?
+                && !claim_ended(registry, &claim.claim_id)
+            {
                 claims.push(claim);
             }
         }
@@ -2437,6 +2441,80 @@ const VALUE_FLAGS: &[&str] = &[
 const SESSION_VALUE_FLAGS: &[&str] = &["--session", "--session-id", "--fork"];
 /// Flags that select a session without a value, which a restart replaces.
 const SESSION_FLAGS: &[&str] = &["--continue", "-c", "--resume", "-r", "--no-session"];
+
+/// The one live execution a restart names, found by where it runs and what it is.
+///
+/// It must be placed in `pane`, hold `identity` as its process, and be bound by
+/// `presenting`; any other reading refuses rather than choosing among executions.
+/// An execution a live attachment holds is the subject's to restart, not this one's.
+pub fn restartable_execution(
+    registry: &Registry,
+    pane: &str,
+    presenting: &RegistrationId,
+    identity: &ProcessIdentity,
+) -> Result<ProcessRecord, String> {
+    let mut found = None;
+    for placed in placements(registry) {
+        if placed.placement.pane() != Some(pane) {
+            continue;
+        }
+        let Some(process) = read_process(registry, &placed.registration_id)? else {
+            continue;
+        };
+        if process.state == State::Bound
+            && process.identity.as_ref() == Some(identity)
+            && process.bound_registration_id.as_ref() == Some(presenting)
+            && found.replace(process).is_some()
+        {
+            return Err("more than one execution holds that process: nothing was restarted".into());
+        }
+    }
+    let process = found.ok_or("no live execution holds that process in that pane")?;
+    if live_claim_of(registry, &process.registration_id).is_some() {
+        return Err("the execution holds a session: restart it through its subject".into());
+    }
+    Ok(process)
+}
+
+/// The program a relaunch runs. A recorded argv that already selects a session
+/// runs as recorded; otherwise it resumes the session the execution last attached,
+/// and refuses when it attached none rather than starting a fresh session.
+pub fn relaunch_launch(
+    registry: &Registry,
+    registration_id: &RegistrationId,
+    launch: &LaunchContext,
+) -> Result<LaunchContext, String> {
+    if names_session(&launch.argv) {
+        return Ok(launch.clone());
+    }
+    let session = last_attached_session(registry, registration_id)
+        .ok_or("the execution attached no session to resume: nothing was relaunched")?;
+    resume_launch(launch, &session)
+}
+
+fn names_session(argv: &[String]) -> bool {
+    argv.iter().any(|arg| {
+        SESSION_VALUE_FLAGS.contains(&arg.as_str())
+            || SESSION_VALUE_FLAGS.iter().any(|flag| {
+                arg.strip_prefix(flag)
+                    .is_some_and(|rest| rest.starts_with('='))
+            })
+    })
+}
+
+/// The session of the execution's newest claim, if that claim attached it.
+fn last_attached_session(registry: &Registry, registration_id: &RegistrationId) -> Option<String> {
+    let log = registry.events.lock().unwrap_or_else(|e| e.into_inner());
+    let claim = log.claim_of_registration(registration_id)?;
+    let facts = log.facts(&claim)?;
+    matches!(
+        facts.standing,
+        crate::control_plane::events::Standing::Granted
+            | crate::control_plane::events::Standing::Released
+    )
+    .then(|| facts.session.clone())
+    .flatten()
+}
 
 /// The launch that resumes `session`: the captured argv with its prior session
 /// selectors removed and `--session <session>` appended.
@@ -5024,6 +5102,144 @@ mod tests {
         assert_eq!(
             granted_claim(&registry, &claim.subject_id).expect("authority"),
             Some(claim_id.clone())
+        );
+    }
+
+    #[test]
+    fn a_session_switch_lists_only_the_subject_the_execution_now_holds() {
+        let scratch = Scratch::new("switch-listing");
+        let registry = scratch.registry();
+        let registration = RegistrationId::random();
+        let process = identity(9);
+        let first = ClaimId::random();
+        enroll_subject(
+            &registry,
+            &first,
+            &registration,
+            &process,
+            &random_uuid(),
+            launch(),
+            1,
+        )
+        .expect("the first session is enrolled");
+        release_claim(&registry, &first).expect("the first session ends");
+        let second = ClaimId::random();
+        enroll_subject(
+            &registry,
+            &second,
+            &registration,
+            &process,
+            &random_uuid(),
+            launch(),
+            2,
+        )
+        .expect("the second session is enrolled");
+
+        let listed: Vec<ClaimId> = list_subjects_after(&registry, None, 10)
+            .expect("subject list")
+            .into_iter()
+            .map(|claim| claim.claim_id)
+            .collect();
+        assert_eq!(listed, vec![second], "a released attachment is not listed");
+    }
+
+    #[test]
+    fn a_restart_names_one_execution_by_its_pane_process_and_presenter() {
+        let scratch = Scratch::new("restart-fence");
+        let registry = scratch.registry();
+        let registration = RegistrationId::random();
+        let process = identity(11);
+        let claim = ClaimId::random();
+        enroll_subject(
+            &registry,
+            &claim,
+            &registration,
+            &process,
+            &random_uuid(),
+            launch(),
+            1,
+        )
+        .expect("enrolled");
+        place(
+            &registry,
+            &registration,
+            Placement {
+                location: crate::control_plane::registry::RegistryLocation {
+                    backend: "tmux".into(),
+                    instance: None,
+                    workspace: None,
+                    tab: None,
+                    pane: Some("wA:p1".into()),
+                },
+                instance: None,
+            },
+            2,
+        )
+        .expect("placed");
+
+        let named = |pane: &str, presenter: &RegistrationId, identity: &ProcessIdentity| {
+            restartable_execution(&registry, pane, presenter, identity)
+        };
+        assert!(
+            named("wA:p1", &registration, &process).is_err(),
+            "an execution holding a live session is restarted through its subject"
+        );
+        release_claim(&registry, &claim).expect("the session ends");
+        assert!(
+            named("wA:p2", &registration, &process).is_err(),
+            "another pane"
+        );
+        assert!(
+            named("wA:p1", &registration, &identity(12)).is_err(),
+            "another process"
+        );
+        assert!(
+            named("wA:p1", &RegistrationId::random(), &process).is_err(),
+            "another presenter"
+        );
+        let found = named("wA:p1", &registration, &process).expect("the detached execution");
+        assert_eq!(found.registration_id, registration);
+    }
+
+    #[test]
+    fn a_relaunch_resumes_its_last_session_unless_the_recorded_argv_names_one() {
+        let scratch = Scratch::new("relaunch-session");
+        let registry = scratch.registry();
+        let registration = RegistrationId::random();
+        let claim = ClaimId::random();
+        let session = random_uuid();
+        enroll_subject(
+            &registry,
+            &claim,
+            &registration,
+            &identity(13),
+            &session,
+            launch(),
+            1,
+        )
+        .expect("enrolled");
+        release_claim(&registry, &claim).expect("the session ends");
+        let bare = LaunchContext {
+            executable: "pi".into(),
+            argv: vec!["--verbose".into()],
+            cwd: None,
+            env: Default::default(),
+        };
+
+        let resumed = relaunch_launch(&registry, &registration, &bare).expect("resumed");
+        assert_eq!(
+            resumed.argv,
+            vec!["--verbose", "--session", session.as_str()]
+        );
+        let named = LaunchContext {
+            argv: vec!["--session".into(), "named".into()],
+            ..bare.clone()
+        };
+        let kept = relaunch_launch(&registry, &registration, &named).expect("as recorded");
+        assert_eq!(kept.argv, named.argv);
+        assert!(
+            relaunch_launch(&registry, &RegistrationId::random(), &bare).is_err(),
+            "an execution that attached no session starts no fresh one"
         );
     }
 

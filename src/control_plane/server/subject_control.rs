@@ -1,4 +1,6 @@
 use super::*;
+use crate::control_plane::command::Execution;
+use crate::lifecycle::TargetIdentity;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -309,10 +311,18 @@ pub(super) fn record_enrollment(
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RestartParams {
-    pub(super) subject_id: SubjectId,
+    #[serde(default)]
+    pub(super) subject_id: Option<SubjectId>,
     /// The operator names the claim it saw, which fences the restart.
     #[serde(default)]
     pub(super) claim_id: Option<ClaimId>,
+    /// An execution no subject holds, named with the fences its row showed.
+    #[serde(default)]
+    pub(super) registration_id: Option<RegistrationId>,
+    #[serde(default)]
+    pub(super) process: Option<ProcessIdentity>,
+    #[serde(default)]
+    pub(super) identity: Option<TargetIdentity>,
     /// A parent names itself instead and sends the program the child restarts as.
     #[serde(default)]
     pub(super) parent: Option<RegistrationId>,
@@ -327,6 +337,28 @@ pub(super) struct RestartParams {
 }
 
 impl RestartParams {
+    /// The execution an operator restart names, when it names one rather than a subject.
+    pub(super) fn execution(&self) -> Result<Option<Execution>, &'static str> {
+        match (&self.registration_id, &self.process, &self.identity) {
+            (None, None, None) => Ok(None),
+            (Some(registration_id), Some(process), Some(identity))
+                if self.subject_id.is_none()
+                    && self.claim_id.is_none()
+                    && self.parent.is_none()
+                    && self.executable.is_none() =>
+            {
+                Ok(Some(Execution {
+                    registration_id: registration_id.clone(),
+                    process: process.clone(),
+                    identity: identity.clone(),
+                }))
+            }
+            _ => {
+                Err("an execution restart names its registration, process and pane, and no subject")
+            }
+        }
+    }
+
     /// The program a parent sends, or `None` for an operator restart.
     pub(super) fn parent_launch(&self) -> Result<Option<subjects::LaunchContext>, &'static str> {
         match (&self.claim_id, &self.parent, &self.executable) {
@@ -374,17 +406,29 @@ pub(super) fn run_restart(
     core: &Arc<Mutex<Core>>,
     verification: &Arc<VerificationBudget>,
 ) -> Reply {
+    if let Some(execution) = params
+        .execution()
+        .map_err(|message| Refusal::new(Code::BadParams, message))?
+    {
+        return run_execution_restart(request, execution, requester, core, verification);
+    }
+    let Some(subject_id) = params.subject_id.clone() else {
+        return Err(Refusal::new(
+            Code::BadParams,
+            "a restart names a subject or an execution",
+        ));
+    };
     if let Some(response) = replay_existing_operation(
         ops::Operation::Restart,
         request,
-        Some(params.subject_id.as_str()),
+        Some(subject_id.as_str()),
         &requester,
         core,
     ) {
         return response;
     }
     let registry = Arc::clone(&locked(core).registry);
-    let subject = match subjects::current_attachment(&registry, &params.subject_id) {
+    let subject = match subjects::current_attachment(&registry, &subject_id) {
         Ok(Some(subject)) => subject,
         Ok(None) => {
             return Err(Refusal::new(
@@ -490,6 +534,238 @@ pub(super) fn run_restart(
         &launch_request_id,
     );
     write_settled(record.complete(settlement, store::now_ms()), core)
+}
+
+/// Restarts an execution no subject holds: its verified process is stopped, then the
+/// program it recorded runs again in the pane it held, as a tracked launch that
+/// reserves no successor subject. The execution, its pane and the server that holds
+/// the pane are all fenced before anything is stopped.
+pub(super) fn run_execution_restart(
+    request: &Request,
+    execution: Execution,
+    requester: Option<String>,
+    core: &Arc<Mutex<Core>>,
+    verification: &Arc<VerificationBudget>,
+) -> Reply {
+    let key = execution.registration_id.to_string();
+    if let Some(response) = replay_existing_operation(
+        ops::Operation::Restart,
+        request,
+        Some(&key),
+        &requester,
+        core,
+    ) {
+        return response;
+    }
+    let TargetIdentity::Pane(pane) = &execution.identity else {
+        return Err(Refusal::new(
+            Code::BadParams,
+            "an execution restart names one pane",
+        ));
+    };
+    let pane = pane.pane_id.clone();
+    super::closing::refuse_if_closing(core, &pane)?;
+    let now = store::now_ms();
+    let cancel = match admit(
+        ops::Operation::Restart,
+        request,
+        Some(&key),
+        &requester,
+        now,
+        core,
+    ) {
+        Admission::Answered(response) => return *response,
+        Admission::Unsupported(message) => {
+            return execute_unsupported(
+                ops::Operation::Restart,
+                request,
+                &message,
+                Some(key.clone()),
+                core,
+            );
+        }
+        Admission::Dispatch(_, cancel) => cancel,
+    };
+    let record = RequestRecord::new(
+        &request.id,
+        ops::Operation::Restart.as_str(),
+        requester,
+        Some(key),
+        now,
+    )
+    .with_params(request.params.clone());
+    let settlement = restart_execution(core, &execution, &pane, &cancel, verification, &request.id);
+    write_settled(record.complete(settlement, store::now_ms()), core)
+}
+
+/// The effects of an execution restart after admission: every fence, the verified
+/// stop, then the relaunch into the same pane. Refusals before the stop change nothing.
+fn restart_execution(
+    core: &Arc<Mutex<Core>>,
+    execution: &Execution,
+    pane: &str,
+    cancel: &Arc<AtomicBool>,
+    verification: &Arc<VerificationBudget>,
+    successor: &str,
+) -> Settlement {
+    let now = store::now_ms();
+    let (registry, backend, verifier, stopping) = {
+        let core = locked(core);
+        (
+            Arc::clone(&core.registry),
+            core.backend.clone(),
+            Arc::clone(&core.verifier),
+            Arc::clone(&core.stopping),
+        )
+    };
+    let Some(backend) = backend else {
+        return Settlement::backend_refused("no backend is wired");
+    };
+    let process = match subjects::restartable_execution(
+        &registry,
+        pane,
+        &execution.registration_id,
+        &execution.process,
+    ) {
+        Ok(process) => process,
+        Err(message) => return Settlement::backend_refused(message),
+    };
+    match bounded_inventory(
+        &backend,
+        cancel,
+        verification,
+        Instant::now() + VERIFICATION_TIMEOUT,
+    ) {
+        Ok(fleet) if lifecycle::matches(&fleet, &execution.identity) => {}
+        Ok(_) => return Settlement::backend_refused("the pane changed: nothing was stopped"),
+        Err(()) => return Settlement::backend_refused("fresh inventory is unavailable"),
+    }
+    let instance = serving_identity(&backend, &verifier, cancel, verification);
+    let placed = process
+        .placement
+        .as_ref()
+        .and_then(|placement| placement.instance.as_ref());
+    if placed.is_none() || placed != instance.as_ref() {
+        return Settlement::backend_refused(
+            "the pane belongs to another server generation: nothing was stopped",
+        );
+    }
+    if process.launch.executable.is_empty() {
+        return Settlement::backend_refused("the execution has no recorded program to run again");
+    }
+    let program =
+        match subjects::relaunch_launch(&registry, &process.registration_id, &process.launch) {
+            Ok(program) => program,
+            Err(message) => return Settlement::backend_refused(message),
+        };
+    if let Err(message) = validate_command(&program.executable, &program.argv) {
+        return Settlement::backend_refused(message);
+    }
+    let termination =
+        match subjects::stop(&registry, &process.registration_id, verifier.as_ref(), now) {
+            Ok(termination) => termination,
+            Err(error) => return Settlement::backend_unknown(error),
+        };
+    let mut effects = Vec::new();
+    if termination.signal_attempted {
+        effects.push("signalled previous process".to_string());
+    }
+    match termination.exit {
+        subjects::Exit::Exited => effects.push("previous process exited".to_string()),
+        subjects::Exit::Unresolved => {
+            return Settlement {
+                effects,
+                ..Settlement::backend_refused(
+                    "the previous process could not be identified; no replacement was launched",
+                )
+            };
+        }
+        subjects::Exit::Unverified(reason) => {
+            return Settlement {
+                effects,
+                ..Settlement::backend_unknown(format!(
+                    "previous process exit is not verified; no replacement was launched: {reason}"
+                ))
+            };
+        }
+    }
+    if reusable_pane(
+        core,
+        &backend,
+        &process.registration_id,
+        pane,
+        &stopping,
+        verification,
+    )
+    .is_none()
+    {
+        return Settlement {
+            effects,
+            ..Settlement::backend_refused(
+                "the previous pane cannot be reused: no replacement was launched",
+            )
+        };
+    }
+    let placement = super::launch::placement(&backend, &verifier, pane, &stopping, verification);
+    let (bootstrap, ticket) = match track_launch(
+        core,
+        successor,
+        program.clone(),
+        None,
+        None,
+        process.managed.clone(),
+        now,
+    ) {
+        Ok(tracked) => tracked,
+        Err(error) => {
+            return Settlement {
+                effects,
+                ..Settlement::backend_refused(error)
+            };
+        }
+    };
+    if let Err(error) = subjects::place(&registry, &ticket.registration_id, placement, now) {
+        return Settlement {
+            effects,
+            ..Settlement::backend_refused(error)
+        };
+    }
+    let target = match subjects::wrap(
+        &bootstrap,
+        &ticket,
+        LaunchRequest {
+            pane_id: pane.to_string(),
+            executable: program.executable,
+            argv: program.argv,
+            spawn_token: None,
+            cwd: program.cwd,
+            env: program.env,
+        },
+    )
+    .and_then(|target| through_login_shell(target, &login_shell()))
+    {
+        Ok(target) => target,
+        Err(error) => {
+            return Settlement {
+                effects,
+                ..Settlement::backend_refused(error)
+            };
+        }
+    };
+    match backend.launch(&target, cancel) {
+        LaunchOutcome::Completed => {
+            effects.push(format!("relaunched in pane {pane}"));
+            Settlement::completed(effects)
+        }
+        LaunchOutcome::Refused(message) => Settlement {
+            effects,
+            ..Settlement::backend_refused(message)
+        },
+        LaunchOutcome::Unknown(message) => Settlement {
+            effects,
+            ..Settlement::backend_unknown(message)
+        },
+    }
 }
 
 /// The restart's effects after admission, in order: the checks, the verified stop,
@@ -662,7 +938,7 @@ pub(super) fn restart_lead(
     let reuse = reusable_pane(
         core,
         &backend,
-        &subject.claim_id,
+        &subject.process.registration_id,
         anchor,
         &stopping,
         verification,

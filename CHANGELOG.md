@@ -2,6 +2,12 @@
 
 Radar is alpha: breaking changes are expected and bump the minor version. The wire revision (`radar --version` prints it) is the compatibility contract with pi-radar; the version is for people.
 
+## Radar 0.13.5
+
+- An agent whose session switched no longer lists its released subject beside the granted one, so the dashboard attaches the agent to its subject and `r` restarts it.
+- `D` on an agent with no resolving subject offers a close of its pane. The confirmation says its exit is not verified through a subject.
+- `r` on a Radar-launched agent with no subject stops its verified process and relaunches the recorded program in the same pane. A recorded program that attached no session refuses.
+
 ## Radar 0.13.4
 
 - Enter or a row click in the workspace dashboard collapses it and moves the keyboard to the agent pane. A completed focus was never published to the view, so the hand-over never ran.
@@ -216,7 +222,7 @@ Do not adopt 0.13.1; use 0.13.3. Two of its claims were false, and the correctio
 - `process.get {registration_id}` serves one registration's evidence and channels for diagnostics; it is not an agent record.
 - Wire revision 9 — restart the daemon with pi-radar 0.11.0.
 
-## Unreleased
+## Radar 0.13.5
 
 - Removes every compatibility path for state written by earlier builds. A spawn edge must be version 2 with a session parent, an exit observation and a bound `registration_id`; the `agent_id` and `bound_agent_id` read aliases, the pre-migration `IdentityMapped` / `IdentityUnresolved` / `Imported` lifecycle transitions, `execution_generation`, `identity_unresolved`, fingerprint-only operation records, per-execution alias admission and the registration-less `bind_spawn` are gone. Run `radar reset --hard` once after installing; older state is refused rather than adapted.
 - Serves tmux only. The Herdr backend, its adapter, its config value and `RADAR_CONTROL_BACKEND=herdr` are gone, so a config naming `herdr` now refuses startup; `[daemon] backend` accepts `tmux` alone. The daemon's inventory now comes from the tmux server it owns. `tests/terminal_smoke.py` was the fake-backend PTY smoke and is gone with it; `tests/tmux_acceptance.py` is the dashboard acceptance.

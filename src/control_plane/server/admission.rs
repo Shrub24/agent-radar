@@ -394,11 +394,17 @@ pub(super) fn execute_command(
             ops::Operation::Cancel,
             verification,
         ),
+        Action::RestartExecution(execution) => {
+            run_execution_restart(&request, execution, requester, core, verification)
+        }
         Action::Restart(subject) => run_restart(
             &request,
             RestartParams {
-                subject_id: subject.subject_id,
+                subject_id: Some(subject.subject_id),
                 claim_id: Some(subject.claim_id),
+                registration_id: None,
+                process: None,
+                identity: None,
                 parent: None,
                 executable: None,
                 argv: Vec::new(),

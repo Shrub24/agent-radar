@@ -19,6 +19,7 @@ pub enum Action {
     Close(CloseRequest),
     Cancel(Subject),
     Restart(Subject),
+    RestartExecution(Execution),
     Create {
         request: CreateRequest,
         label: Option<String>,
@@ -26,6 +27,15 @@ pub enum Action {
     },
     Delete(DeleteRequest),
     Reload(ReloadRequest),
+}
+
+/// A restart of an execution no subject holds: the presenting registration, the
+/// process incarnation the row showed, and the pane and server it ran in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct Execution {
+    pub registration_id: crate::identity::RegistrationId,
+    pub process: crate::model::ProcessIdentity,
+    pub identity: crate::lifecycle::TargetIdentity,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -57,7 +67,7 @@ impl Command {
         match self.action {
             Action::Close(_) => Operation::Close,
             Action::Cancel(_) => Operation::Cancel,
-            Action::Restart(_) => Operation::Restart,
+            Action::Restart(_) | Action::RestartExecution(_) => Operation::Restart,
             Action::Create { .. } => Operation::CreateContainer,
             Action::Delete(_) => Operation::DeleteContainer,
             Action::Reload(_) => Operation::ReloadContainer,
@@ -85,6 +95,7 @@ impl Command {
             Action::Cancel(request) | Action::Restart(request) => {
                 params(request, requester, None, None)
             }
+            Action::RestartExecution(request) => params(request, requester, None, None),
             Action::Create {
                 request,
                 label,
@@ -107,7 +118,7 @@ impl std::fmt::Debug for Action {
         f.write_str(match self {
             Self::Close(_) => "Close",
             Self::Cancel(_) => "Cancel",
-            Self::Restart(_) => "Restart",
+            Self::Restart(_) | Self::RestartExecution(_) => "Restart",
             Self::Create { .. } => "Create",
             Self::Delete(_) => "Delete",
             Self::Reload(_) => "Reload",

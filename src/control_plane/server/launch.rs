@@ -49,7 +49,7 @@ pub(super) fn preflight_launch(
 }
 
 /// The login shell a spawned child starts through: the daemon's own `SHELL`.
-fn login_shell() -> String {
+pub(super) fn login_shell() -> String {
     std::env::var("SHELL").unwrap_or_default()
 }
 
@@ -807,7 +807,10 @@ fn shell_launch(
 
 /// Runs `target` through the user's login shell in its directory, so the program
 /// starts in the environment that shell and direnv give that directory.
-fn through_login_shell(mut target: LaunchRequest, shell: &str) -> Result<LaunchRequest, String> {
+pub(super) fn through_login_shell(
+    mut target: LaunchRequest,
+    shell: &str,
+) -> Result<LaunchRequest, String> {
     let command: Vec<_> = std::iter::once(target.executable.clone())
         .chain(target.argv.iter().cloned())
         .collect();

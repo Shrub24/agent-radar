@@ -10,19 +10,23 @@
 //! disappeared target refuses before a question is asked. A managed row freezes
 //! its exact subject and claim; the daemon owns execution and pane closure.
 
-use crate::control_plane::command::{Action as DomainAction, Command, Subject};
+use crate::control_plane::command::{Action as DomainAction, Command, Execution, Subject};
 use crate::control_plane::containers::{DeleteRequest, ReloadRequest};
 use crate::runtime::CreateRequest;
 
 use crate::control_plane::containers::Kind;
+use crate::identity::RegistrationId;
 use crate::lifecycle::{self, Containment};
-use crate::model::{FleetObservation, Pane};
+use crate::model::{FleetObservation, Pane, ProcessIdentity};
 use crate::observation::{ObservationState, SourceFreshness};
 use crate::registry_observation::ManagedSubject;
 use crate::runtime::CloseTarget;
 use crate::tree::{AgentRow, ContainerRef, PaneRow, RowKind};
 
 const REQUESTER: &str = "radar";
+
+const UNSUBJECTED_EXIT: &str =
+    "the agent has no lifecycle subject, so its exit is not verified through one";
 
 /// The selected row as a lifecycle target, with what acting on it may lose.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +38,9 @@ pub(crate) enum Selected {
         tab: Option<String>,
         losses: Vec<String>,
         subject: Option<Box<ManagedSubject>>,
+        /// The presenting registration and the process it showed, which name the
+        /// execution a restart is fenced to when no subject holds it.
+        execution: Option<(RegistrationId, ProcessIdentity)>,
     },
     Pane {
         pane_id: String,
@@ -150,6 +157,12 @@ pub(crate) fn selection(kind: &RowKind, represents_tab: Option<&str>) -> Selecte
                 .as_ref()
                 .and_then(|view| view.managed.clone())
                 .map(Box::new),
+            execution: agent.registry.as_ref().and_then(|view| {
+                Some((
+                    view.agent.registration.registration_id.clone(),
+                    view.agent.process.claim.clone()?,
+                ))
+            }),
         },
         RowKind::Pane(pane) => Selected::Pane {
             pane_id: pane.pane_id.clone(),
@@ -237,15 +250,37 @@ pub(crate) fn plan(
             tab,
             losses,
             subject,
+            execution,
         } => {
             if operation == Operation::Restart {
-                let subject = subject.ok_or("this agent has no daemon lifecycle subject")?;
+                let mut losses = losses;
+                let Some(subject) = subject else {
+                    let (registration_id, process) =
+                        execution.ok_or("this agent has no recorded execution to restart")?;
+                    losses
+                        .push("the verified process is stopped and relaunched in its pane".into());
+                    let target = CloseTarget::Pane(pane_id);
+                    let identity = lifecycle::identity(inventory, &target);
+                    return Ok(Plan {
+                        effect: Effect::Domain(Box::new(Command::new(
+                            REQUESTER,
+                            DomainAction::RestartExecution(Execution {
+                                registration_id,
+                                process,
+                                identity,
+                            }),
+                        ))),
+                        request_id: request_id.to_string(),
+                        prompt: target.description(),
+                        losses,
+                        confirms: true,
+                    });
+                };
                 if subject.state != crate::control_plane::lifecycle::State::Bound
                     || subject.session.is_none()
                 {
                     return Err("this lifecycle subject is not restartable".into());
                 }
-                let mut losses = losses;
                 losses.push(
                     "the verified process is stopped and resumed in its recorded session".into(),
                 );
@@ -258,12 +293,18 @@ pub(crate) fn plan(
                     request_id,
                 );
             }
+            // Without a subject the close is fenced to the pane alone, and its exit is
+            // then not verified through a subject; that is said in the confirmation.
             let managed = containment_of(inventory, state, &CloseTarget::Pane(pane_id.clone()))
                 == Containment::Managed;
             let target = match tab {
                 Some(tab_id) if !managed => CloseTarget::Tab(tab_id),
                 _ => CloseTarget::Pane(pane_id),
             };
+            let mut losses = losses;
+            if subject.is_none() {
+                losses.push(UNSUBJECTED_EXIT.into());
+            }
             close_plan(
                 operation, target, losses, subject, inventory, state, request_id,
             )
@@ -282,6 +323,11 @@ pub(crate) fn plan(
                 Some(tab_id) if !managed => CloseTarget::Tab(tab_id),
                 _ => CloseTarget::Pane(pane_id),
             };
+            if let Some(reason) =
+                containment_refusal(containment_of(inventory, state, &target), &target)
+            {
+                return Err(reason);
+            }
             close_plan(
                 operation, target, losses, None, inventory, state, request_id,
             )
@@ -352,9 +398,8 @@ fn close_plan(
     if !target_present(inventory, &target) {
         return Err(format!("{described} is gone: nothing was sent"));
     }
-    let actual = containment_of(inventory, state, &target);
     if let Some(subject) = subject {
-        match actual {
+        match containment_of(inventory, state, &target) {
             Containment::Managed => {}
             Containment::Unmanaged => {
                 return Err(format!(
@@ -368,9 +413,6 @@ fn close_plan(
             }
         }
         return subject_plan(operation, target, subject, losses, inventory, request_id);
-    }
-    if let Some(reason) = containment_refusal(actual, &target) {
-        return Err(reason);
     }
     losses.extend(losses_under(inventory, state, &target));
     let request = lifecycle::CloseRequest {
@@ -894,6 +936,87 @@ mod tests {
             matches!(selection(&row(None), None), Selected::Refused(_)),
             "a recorded placement the pane does not name as its occupant closes nothing"
         );
+    }
+
+    /// An agent whose subject does not resolve is still closed, fenced to its pane:
+    /// the operator is asked rather than refused as unmanaged.
+    #[test]
+    fn closing_an_agent_without_a_subject_offers_its_pane() {
+        use crate::app::Operation;
+        use crate::control_plane::command::Action;
+
+        let mut state = ObservationState::new();
+        let fleet = crate::model::testing::fleet();
+        let pane_id = fleet.agents[0].location.pane_id.clone();
+        state.apply_success(fleet);
+        let selected = Selected::Agent {
+            pane_id: pane_id.clone(),
+            tab: None,
+            losses: Vec::new(),
+            subject: None,
+            execution: None,
+        };
+        let close = plan(Operation::Close, selected, &state, None, "r1")
+            .expect("an agent without a subject is closable");
+        assert!(close.confirms);
+        let Effect::Domain(command) = &close.effect else {
+            panic!("a close is a domain request");
+        };
+        let Action::Close(request) = &command.action else {
+            panic!("a close without a subject is a pane close");
+        };
+        assert_eq!(request.target, CloseTarget::Pane(pane_id));
+        assert!(request.execution.is_none());
+    }
+
+    /// An agent whose subject does not resolve is restarted by its execution: the
+    /// request names the registration and process the row showed, fenced to its pane.
+    #[test]
+    fn restarting_an_agent_without_a_subject_names_its_execution() {
+        use crate::app::Operation;
+        use crate::control_plane::command::Action;
+
+        let mut state = ObservationState::new();
+        let fleet = crate::model::testing::fleet();
+        let pane_id = fleet.agents[0].location.pane_id.clone();
+        state.apply_success(fleet);
+        let registration = RegistrationId::random();
+        let process = ProcessIdentity {
+            boot_id: "boot".into(),
+            pid: 4242,
+            start_ticks: 9,
+        };
+        let selected = Selected::Agent {
+            pane_id: pane_id.clone(),
+            tab: None,
+            losses: Vec::new(),
+            subject: None,
+            execution: Some((registration.clone(), process.clone())),
+        };
+        let restart = plan(Operation::Restart, selected, &state, None, "r1")
+            .expect("an execution is restartable");
+        assert!(restart.confirms);
+        let Effect::Domain(command) = &restart.effect else {
+            panic!("a restart is a domain request");
+        };
+        let Action::RestartExecution(execution) = &command.action else {
+            panic!("a restart without a subject names its execution");
+        };
+        assert_eq!(execution.registration_id, registration);
+        assert_eq!(execution.process, process);
+        assert_eq!(
+            execution.identity.target(),
+            CloseTarget::Pane(pane_id.clone())
+        );
+
+        let unrecorded = Selected::Agent {
+            pane_id,
+            tab: None,
+            losses: Vec::new(),
+            subject: None,
+            execution: None,
+        };
+        assert!(plan(Operation::Restart, unrecorded, &state, None, "r1").is_err());
     }
 
     #[test]
