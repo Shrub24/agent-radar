@@ -7,11 +7,7 @@ use agent_radar::ui_session::publication::Observation;
 use agent_radar::{
     Action, App, Config, Geometry, ObservationState, PaneView, control_plane, theme, ui,
 };
-use crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEventKind,
-    KeyModifiers,
-};
-use crossterm::execute;
+use crossterm::event::{self, Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
 use futures_util::StreamExt;
 use ratatui::widgets::ListState;
 
@@ -981,13 +977,21 @@ fn perform(
 /// and what it costs is the terminal's own text selection: with capture on,
 /// dragging selects nothing until the terminal's bypass key is held.
 fn enable_mouse_capture() {
-    let _ = execute!(std::io::stdout(), EnableMouseCapture);
+    // Clicks and the wheel only (1000) in SGR coordinates (1006). Any-motion
+    // tracking (1003) makes the terminal report every pointer movement, which
+    // lags the pointer over the window and is used for nothing here.
+    let _ = std::io::Write::write_all(&mut std::io::stdout(), MOUSE_ON.as_bytes())
+        .and_then(|()| std::io::Write::flush(&mut std::io::stdout()));
 }
+
+const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1006h";
+const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1000l";
 
 /// Releases mouse capture. Every exit path calls this: quitting, an error from
 /// the loop, and the panic hook above.
 fn disable_mouse_capture() {
-    let _ = execute!(std::io::stdout(), DisableMouseCapture);
+    let _ = std::io::Write::write_all(&mut std::io::stdout(), MOUSE_OFF.as_bytes())
+        .and_then(|()| std::io::Write::flush(&mut std::io::stdout()));
 }
 
 /// Where a focus stands while a terminal is being opened for it.

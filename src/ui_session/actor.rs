@@ -186,17 +186,13 @@ const RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
 struct Owed {
     since: Instant,
     published: bool,
-    /// A view-only effect (focus): success is not announced, only refusal or
-    /// uncertainty is.
-    quiet: bool,
 }
 
 impl Owed {
-    fn new(now: Instant, quiet: bool) -> Self {
+    fn new(now: Instant) -> Self {
         Self {
             since: now,
             published: false,
-            quiet,
         }
     }
 
@@ -324,18 +320,15 @@ fn run(
                     let _ = reply.send(session.act_stamped(&id, number, gate, action));
                 }
                 Msg::Finished(outcome) => {
-                    let quiet = pending
-                        .get(&outcome.request_id)
-                        .is_some_and(|owed| owed.quiet);
                     if !matches!(
                         outcome.status,
                         dto::CommandStatus::SubmissionUncertain | dto::CommandStatus::Admitted
                     ) {
                         pending.remove(&outcome.request_id);
                     }
-                    if !(quiet && outcome.status == dto::CommandStatus::Completed) {
-                        session.operation(outcome);
-                    }
+                    // A completed focus is published too: the view that asked
+                    // for it moves the keyboard only on that answer.
+                    session.operation(outcome);
                 }
             }
         }
@@ -349,7 +342,7 @@ fn run(
                 .as_ref()
                 .is_some_and(|work| work.try_send(Effect::Dispatch(Box::new(job))).is_ok())
             {
-                pending.insert(id.clone(), Owed::new(Instant::now(), quiet));
+                pending.insert(id.clone(), Owed::new(Instant::now()));
                 dto::CommandStatus::DispatcherAccepted
             } else {
                 dto::CommandStatus::DispatchRefused
@@ -899,11 +892,11 @@ mod tests {
         .expect("operation status published");
     }
 
-    /// A focus is a view-only effect: moving a terminal changes nothing in the
-    /// tree, so its success is not announced, while a refusal still is — that is
-    /// the answer that tells the operator nothing moved.
+    /// A focus publishes its answer either way: a refusal tells the operator
+    /// nothing moved, and a completion is what lets the asking view hand the
+    /// keyboard over.
     #[tokio::test]
-    async fn a_focus_announces_a_refusal_but_not_a_success() {
+    async fn a_focus_publishes_its_refusal_and_its_completion() {
         async fn focus_row(service: &UiService) -> Subscription {
             let handle = service.handle();
             handle.observe(snapshot());
@@ -958,25 +951,27 @@ mod tests {
                 "no tmux client is attached",
             )
         })));
-        let mut stream = focus_row(&service).await;
-        let published = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let frame = stream.prepare_frame(false).await.expect("service alive");
-                stream.sent_frame(&frame.head);
-                let state: dto::SessionState = frame
-                    .content
-                    .iter()
-                    .find(|content| content.hash == frame.head.session)
-                    .expect("session payload")
-                    .read()
-                    .unwrap();
-                if let Some(operation) = state.operation {
-                    break operation;
+        async fn outcome_of(mut stream: Subscription) -> dto::CommandOutcome {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let frame = stream.prepare_frame(false).await.expect("service alive");
+                    stream.sent_frame(&frame.head);
+                    let state: dto::SessionState = frame
+                        .content
+                        .iter()
+                        .find(|content| content.hash == frame.head.session)
+                        .expect("session payload")
+                        .read()
+                        .unwrap();
+                    if let Some(operation) = state.operation {
+                        break operation;
+                    }
                 }
-            }
-        })
-        .await
-        .expect("the refusal is published");
+            })
+            .await
+            .expect("the focus outcome is published")
+        }
+        let published = outcome_of(focus_row(&service).await).await;
         assert_eq!(published.status, dto::CommandStatus::Refused);
         assert_eq!(
             published.failure().map(|error| error.code),
@@ -984,26 +979,14 @@ mod tests {
             "the answer carries why nothing moved"
         );
 
-        // Success is not published at all, so a dashboard that asked for a focus
-        // never replaces its message with the fact that a terminal moved.
-        let ran = Arc::new(AtomicBool::new(false));
-        let finished = Arc::clone(&ran);
-        let service = UiService::with_executor(Some(Box::new(move |effect| {
+        let service = UiService::with_executor(Some(Box::new(|effect| {
             let Effect::Dispatch(job) = effect else {
                 panic!("not a reconciliation")
             };
-            finished.store(true, Ordering::SeqCst);
             dto::CommandOutcome::new(&job.request_id, dto::CommandStatus::Completed)
         })));
-        let stream = focus_row(&service).await;
-        crate::testing::eventually("the executor ran", || {
-            ran.load(Ordering::SeqCst).then_some(())
-        });
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        assert!(
-            stream.published.borrow().state.operation.is_none(),
-            "a completed focus publishes no outcome"
-        );
+        let published = outcome_of(focus_row(&service).await).await;
+        assert_eq!(published.status, dto::CommandStatus::Completed);
     }
 
     #[tokio::test]
@@ -1078,7 +1061,7 @@ mod owed_tests {
     #[test]
     fn uncertainty_is_published_once_and_still_looked_for_every_interval() {
         let start = Instant::now();
-        let mut owed = Owed::new(start, false);
+        let mut owed = Owed::new(start);
         assert!(!owed.due(start), "not before the interval has passed");
         let first = start + RECONCILE_INTERVAL;
         assert!(owed.due(first), "the interval asks again");

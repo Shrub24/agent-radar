@@ -499,6 +499,9 @@ pub struct App {
     )>,
     focus_receipt: Option<tokio::sync::oneshot::Receiver<String>>,
     focus_command_id: Option<String>,
+    /// The last settled outcome, kept until this view's own focus id arrives:
+    /// the answer can be published before the receipt naming it.
+    focus_settled: Option<(String, bool)>,
     focus_landed: bool,
     /// Bus data pushed by connected extensions, joined to rows when they are
     /// drawn. It sits beside the tree rather than inside it: bus facts are true
@@ -926,14 +929,20 @@ impl App {
         if changed_notice && let Some(note) = &mirror.state.interaction_notice {
             self.set_focus_message(Some(note.clone()));
         }
-        if changed_operation {
+        let own_focus = changed_operation
+            && mirror
+                .state
+                .operation
+                .as_ref()
+                .is_some_and(|op| self.settle_focus(op));
+        // A focus that landed says so by moving the keyboard, not with a line.
+        if changed_operation && !own_focus {
             self.note_outcome(
                 mirror.state.operation.as_ref().map(|op| op.status),
                 Instant::now(),
             );
         }
         if changed_operation && let Some(op) = &mirror.state.operation {
-            self.settle_focus(op);
             // The session publishes the effect it dispatched and its answer; this
             // view shows that one, and keeps no record of its own: the daemon
             // already retains every request, readable by the id named here.
@@ -1040,6 +1049,7 @@ impl App {
         row: crate::control_plane::public_contracts::ui_session::UiRowId,
     ) {
         self.focus_command_id = None;
+        self.focus_settled = None;
         self.focus_receipt = self.session.as_ref().map(|link| {
             link.client.submit_tracked(UiAction::RunCommand {
                 command: crate::control_plane::public_contracts::ui_session::SharedCommand::Focus,
@@ -1050,11 +1060,27 @@ impl App {
 
     /// Settles the focus this view asked for. Only a completed focus hands the
     /// keyboard over; a refused or unsettled one leaves it where it was.
+    /// Returns whether `outcome` completed this view's own focus.
     fn settle_focus(
         &mut self,
         outcome: &crate::control_plane::public_contracts::ui_session::CommandOutcome,
-    ) {
+    ) -> bool {
         use crate::control_plane::public_contracts::ui_session::CommandStatus;
+        if !matches!(
+            outcome.status,
+            CommandStatus::Admitted | CommandStatus::DispatcherAccepted
+        ) {
+            self.focus_settled = Some((
+                outcome.request_id.clone(),
+                outcome.status == CommandStatus::Completed,
+            ));
+        }
+        self.resolve_focus()
+    }
+
+    /// Matches the settled outcome against this view's focus id once both are
+    /// known. Returns whether that focus completed.
+    fn resolve_focus(&mut self) -> bool {
         use tokio::sync::oneshot::error::TryRecvError;
         if let Some(receipt) = &mut self.focus_receipt {
             match receipt.try_recv() {
@@ -1066,19 +1092,23 @@ impl App {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        if self.focus_command_id.as_deref() == Some(outcome.request_id.as_str())
-            && !matches!(
-                outcome.status,
-                CommandStatus::Admitted | CommandStatus::DispatcherAccepted
-            )
-        {
-            self.focus_command_id = None;
-            self.focus_landed = outcome.status == CommandStatus::Completed;
-        }
+        let Some(id) = self.focus_command_id.as_deref() else {
+            return false;
+        };
+        let Some((_, completed)) = self
+            .focus_settled
+            .take_if(|(settled, _)| settled.as_str() == id)
+        else {
+            return false;
+        };
+        self.focus_command_id = None;
+        self.focus_landed = completed;
+        completed
     }
 
     /// Whether a focus this view asked for has landed, so the keyboard is due to move.
     pub fn take_focus_handoff(&mut self) -> bool {
+        self.resolve_focus();
         std::mem::take(&mut self.focus_landed)
     }
 
@@ -2535,6 +2565,18 @@ mod tests {
         app.settle_focus(&CommandOutcome::new("next", CommandStatus::Completed));
         assert!(app.take_focus_handoff(), "the completed focus hands over");
         assert!(!app.take_focus_handoff(), "and the hand-over is taken once");
+
+        // The answer can be published before the receipt naming it arrives.
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        let (send, receipt) = tokio::sync::oneshot::channel();
+        app.focus_receipt = Some(receipt);
+        assert!(!app.settle_focus(&CommandOutcome::new("late", CommandStatus::Completed)));
+        assert!(
+            !app.take_focus_handoff(),
+            "not ours until the receipt names it"
+        );
+        send.send("late".to_owned()).unwrap();
+        assert!(app.take_focus_handoff(), "the earlier answer completes it");
     }
 
     #[test]
