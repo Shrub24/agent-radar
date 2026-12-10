@@ -2,6 +2,11 @@
 
 Radar is alpha: breaking changes are expected and bump the minor version. The wire revision (`radar --version` prints it) is the compatibility contract with pi-radar; the version is for people.
 
+## Radar 0.13.4
+
+- Enter or a row click in the workspace dashboard collapses it and moves the keyboard to the agent pane. A completed focus was never published to the view, so the hand-over never ran.
+- The dashboard asks the terminal for clicks and the wheel only. It asked for every pointer movement, which made the pointer lag over the Radar window.
+
 ## Radar 0.13.3
 
 - The workspace dashboard now receives the focus request ID it needs to unzoom and transfer keyboard focus after Enter or a row click succeeds.
