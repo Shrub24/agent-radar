@@ -609,6 +609,7 @@ fn the_same_id_under_two_sessions_is_two_identities() {
         Agent::new("wH:p2").session(session('2')),
     ]);
     let mut app = app_with_tasks(&state);
+    app.toggle_history();
     publish(
         &mut app,
         session('1'),
@@ -733,6 +734,8 @@ fn a_bus_event_changes_the_rows_without_a_refresh() {
 fn selection_and_folds_survive_a_bus_replacement() {
     let state = fleet(&[Agent::new("wH:p1").session(session('1'))]);
     let mut app = app_with_tasks(&state);
+    // History shown, so the task that finishes below stays listed.
+    app.toggle_history();
     publish(
         &mut app,
         session('1'),
@@ -1063,6 +1066,7 @@ fn a_narrow_terminal_fits_nested_connectors_and_sanitized_task_text() {
 fn a_task_row_shows_its_command_phase_age_and_program_mark() {
     let state = fleet(&[Agent::new("wH:p1").session(session('1'))]);
     let mut app = app_with_tasks(&state);
+    app.toggle_history();
     let now = now_unix_ms();
     let mut running = task("bg-1", TaskState::Running);
     running.command = Some("nix build .#radar".into());
@@ -1155,6 +1159,7 @@ fn a_selected_task_shows_its_published_facts_and_the_parent_agrees() {
 fn a_task_with_no_published_facts_draws_no_placeholder() {
     let state = fleet(&[Agent::new("wH:p1").session(session('1'))]);
     let mut app = app_with_tasks(&state);
+    app.toggle_history();
     publish(
         &mut app,
         session('1'),
@@ -1517,11 +1522,20 @@ fn task_rows_start_hidden_in_agents_view_and_shown_in_the_process_views() {
     assert!(task_ids(&app).is_empty());
     assert_eq!(ids(&tasks(&app, "wH:p1")), ["bg-1", "bg-2", "bg-3", "bg-4"]);
 
-    // Running view is the operator's view of outstanding work: every unresolved
-    // phase is listed, not only a phase whose process is still alive.
+    // Running view is the operator's view of outstanding work: the running
+    // task and the one whose phase Radar does not know are listed, while the
+    // finished ones are history behind `e`.
     app.handle_key(key(KeyCode::Char('p')));
     assert_eq!(app.pane_view(), PaneView::Running);
     assert!(app.shows_tasks());
+    assert_eq!(
+        task_ids(&app),
+        vec![
+            task_id("wH:p1", Some(session('1')), "bg-1"),
+            task_id("wH:p1", Some(session('1')), "bg-4"),
+        ]
+    );
+    app.handle_key(key(KeyCode::Char('e')));
     assert_eq!(
         task_ids(&app),
         vec![
@@ -1693,6 +1707,7 @@ fn parent_facts_stay_current_while_task_rows_are_hidden() {
     assert!(!lines.iter().any(|line| line.contains("bg-1")));
 
     app.handle_key(key(KeyCode::Char('b')));
+    app.handle_key(key(KeyCode::Char('e')));
     let lines = lines_at(&state, &app, 120, 12, 0);
     assert!(row_of(&lines, "bg-3").contains("review"));
     assert!(!lines.iter().any(|line| line.contains("bg-1")));

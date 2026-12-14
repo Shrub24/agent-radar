@@ -9,6 +9,8 @@ Wire revision 22. Run `radar reset --hard` before the first start: old state is 
 - Radar records only the places it created. A workspace or pane slot has a container record; a place Radar did not create has none, and the live inventory is its only source. "Created by radar" means "has a record": the `observed` provenance, the adoption pass and the provenance field are gone.
 - A tab is not a container. `L` and `a` still open a tab, which is how a pane is obtained, and Radar records the pane slot it opened, holding the recipe. The tab container kind is gone.
 - `L` and `a` target the workspace the selected row lies in, read from the live inventory, so a pane or agent row adds to its own workspace. `L` starts in that workspace's directory.
+- A finished background task is history: it is hidden until `e` asks for history and counts in the hidden-history count. A running task still follows `b`.
+- `L` no longer tells the daemon not to focus what it creates: the new pane is focused under `focus_created`, and a completed launch hands the sidebar's keyboard to the agent pane, as a completed Enter focus does. A refused launch hands nothing over.
 - A record is retired when its place is verifiably gone: its tmux server was replaced, or a verified inventory of the same server no longer reports its handle. Retired records are no longer kept unresolved, so a reused handle never names a dead server's record.
 
 ## Radar 0.13.5

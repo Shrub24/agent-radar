@@ -855,7 +855,9 @@ impl Visibility<'_> {
             return true;
         }
         match &row.kind {
-            RowKind::Task(_) => self.tasks,
+            // A finished task is history like a finished session: `b` governs
+            // running tasks, `e` governs finished ones.
+            RowKind::Task(task) => self.tasks && (!task.is_finished() || self.finished),
             RowKind::Pane(pane) => {
                 let history = self.finished && pane.exited.is_some() && pane.command().is_none();
                 match self.view {
@@ -1259,6 +1261,63 @@ mod projected_tests {
             }
             DrawRow::Structure { .. } => panic!("a fixture row is in this view's tree"),
         }
+    }
+
+    #[test]
+    fn a_finished_task_is_history_and_a_running_one_follows_the_task_toggle() {
+        let mut fleet = crate::model::testing::fleet();
+        let agent = fleet
+            .agents
+            .iter_mut()
+            .find(|agent| agent.facts.background_tasks.is_empty())
+            .expect("a fixture agent carries no tasks yet");
+        agent.facts.background_tasks = vec!["bg-1:running".into(), "bg-2:review".into()];
+        agent.facts.background_running = Some(1);
+        let mut state = crate::observation::ObservationState::new();
+        state.apply_success(fleet);
+        let mut nav = Navigation::default();
+        nav.replace_tree(FleetTree::build(&state));
+        let hidden_before = nav.hidden_history();
+        nav.attach_tasks(&TaskBoard::default());
+
+        let listed = |nav: &Navigation| {
+            let mut ids: Vec<String> = nav
+                .visible_rows()
+                .iter()
+                .filter_map(|row| match row.id {
+                    RowId::Task(task) => Some(task.id.clone()),
+                    _ => None,
+                })
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(
+            listed(&nav),
+            vec!["bg-1"],
+            "history hidden lists only the running task"
+        );
+        assert_eq!(
+            nav.hidden_history(),
+            hidden_before + 1,
+            "the finished task counts as hidden history"
+        );
+
+        nav.toggle_tasks();
+        assert!(
+            listed(&nav).is_empty(),
+            "with tasks hidden neither task is listed"
+        );
+        nav.toggle_tasks();
+        assert_eq!(listed(&nav), vec!["bg-1"]);
+
+        nav.toggle_history();
+        assert_eq!(
+            listed(&nav),
+            vec!["bg-1", "bg-2"],
+            "history shown lists the finished task again"
+        );
+        assert_eq!(nav.hidden_history(), 0);
     }
 
     #[test]

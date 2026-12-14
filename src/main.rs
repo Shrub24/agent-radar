@@ -955,12 +955,9 @@ fn perform(
                 path: std::env::var_os("PATH").map(|path| path.to_string_lossy().into_owned()),
             };
             if let Some(row) = app.command_row() {
-                app.submit_session(
-                    agent_radar::control_plane::public_contracts::ui_session::UiAction::PrepareLaunch {
-                        row: Some(row),
-                        spec,
-                    },
-                );
+                // Tracked, so the completed launch hands the keyboard to the
+                // pane it opened, exactly as a completed focus does.
+                app.submit_launch(row, spec);
             }
         }
         // The session froze the effect, so the answer names the interaction rather

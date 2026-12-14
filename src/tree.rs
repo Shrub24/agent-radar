@@ -88,6 +88,13 @@ impl TaskRow {
         !self.last_observed && self.phase.as_deref() == Some("running")
     }
 
+    /// Whether this task's process has exited, as the publisher reports it:
+    /// `flushing` while its last output settles, then `review` awaiting a
+    /// reader. A phase Radar does not know is not finished by it.
+    pub fn is_finished(&self) -> bool {
+        matches!(self.phase.as_deref(), Some("review") | Some("flushing"))
+    }
+
     /// Where these facts came from, in words, for a row or a detail line.
     pub fn basis(&self) -> &'static str {
         match (self.source, self.last_observed) {

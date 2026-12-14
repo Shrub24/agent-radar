@@ -500,6 +500,13 @@ pub struct App {
     /// the answer can be published before the receipt naming it.
     focus_settled: Option<(String, bool)>,
     focus_landed: bool,
+    /// A configured launch this view asked for, tracked like its focus: the
+    /// receipt names the request the session froze for it, so its completion
+    /// can hand the keyboard over the same way.
+    launch_receipt: Option<tokio::sync::oneshot::Receiver<String>>,
+    launch_command_id: Option<String>,
+    launch_settled: Option<(String, bool)>,
+    launch_landed: bool,
     /// Bus data pushed by connected extensions, joined to rows when they are
     /// drawn. It sits beside the tree rather than inside it: bus facts are true
     /// only while their connection is open, so a refresh must never be able to
@@ -620,6 +627,50 @@ pub struct Geometry {
     pub confirm_cancel: Option<Rect>,
     /// The confirmation dialog's Confirm button, when one was drawn.
     pub confirm_confirm: Option<Rect>,
+}
+
+/// Records a settled outcome for later matching against a tracked request:
+/// the answer can be published before the receipt naming it arrives, and an
+/// admitted answer has not settled anything yet.
+fn record_settled(
+    settled: &mut Option<(String, bool)>,
+    outcome: &crate::control_plane::public_contracts::ui_session::CommandOutcome,
+) {
+    use crate::control_plane::public_contracts::ui_session::CommandStatus;
+    if !matches!(
+        outcome.status,
+        CommandStatus::Admitted | CommandStatus::DispatcherAccepted
+    ) {
+        *settled = Some((
+            outcome.request_id.clone(),
+            outcome.status == CommandStatus::Completed,
+        ));
+    }
+}
+
+/// Matches a settled outcome against a tracked request id once both are
+/// known, consuming both. `Some(completed)` only when the settled outcome is
+/// that request's own.
+fn resolve_tracked(
+    receipt: &mut Option<tokio::sync::oneshot::Receiver<String>>,
+    command_id: &mut Option<String>,
+    settled: &mut Option<(String, bool)>,
+) -> Option<bool> {
+    use tokio::sync::oneshot::error::TryRecvError;
+    if let Some(channel) = receipt {
+        match channel.try_recv() {
+            Ok(id) => {
+                *command_id = Some(id);
+                *receipt = None;
+            }
+            Err(TryRecvError::Closed) => *receipt = None,
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+    let id = command_id.as_deref()?;
+    let (_, completed) = settled.take_if(|(named, _)| named.as_str() == id)?;
+    *command_id = None;
+    Some(completed)
 }
 
 impl App {
@@ -932,8 +983,15 @@ impl App {
                 .operation
                 .as_ref()
                 .is_some_and(|op| self.settle_focus(op));
-        // A focus that landed says so by moving the keyboard, not with a line.
-        if changed_operation && !own_focus {
+        let own_launch = changed_operation
+            && mirror
+                .state
+                .operation
+                .as_ref()
+                .is_some_and(|op| self.settle_launch(op));
+        // A focus or launch that landed says so by moving the keyboard, not
+        // with a line.
+        if changed_operation && !own_focus && !own_launch {
             self.note_outcome(
                 mirror.state.operation.as_ref().map(|op| op.status),
                 Instant::now(),
@@ -1055,6 +1113,27 @@ impl App {
         });
     }
 
+    /// Asks the session to launch `spec` from `row`, tracked like a focus: the
+    /// receipt names the request the session froze for the launch, so its
+    /// answer can be told from every other operation's. A launch the session
+    /// refuses never sends that receipt, so nothing is tracked into a hand-off.
+    pub fn submit_launch(
+        &mut self,
+        row: crate::control_plane::public_contracts::ui_session::UiRowId,
+        spec: crate::control_plane::public_contracts::ui_session::LaunchSpec,
+    ) {
+        use crate::control_plane::public_contracts::ui_session::UiAction;
+        self.launch_command_id = None;
+        self.launch_settled = None;
+        self.launch_landed = false;
+        self.launch_receipt = self.session.as_ref().map(|link| {
+            link.client.submit_tracked(UiAction::PrepareLaunch {
+                row: Some(row),
+                spec,
+            })
+        });
+    }
+
     /// Settles the focus this view asked for. Only a completed focus hands the
     /// keyboard over; a refused or unsettled one leaves it where it was.
     /// Returns whether `outcome` completed this view's own focus.
@@ -1062,51 +1141,61 @@ impl App {
         &mut self,
         outcome: &crate::control_plane::public_contracts::ui_session::CommandOutcome,
     ) -> bool {
-        use crate::control_plane::public_contracts::ui_session::CommandStatus;
-        if !matches!(
-            outcome.status,
-            CommandStatus::Admitted | CommandStatus::DispatcherAccepted
-        ) {
-            self.focus_settled = Some((
-                outcome.request_id.clone(),
-                outcome.status == CommandStatus::Completed,
-            ));
-        }
+        record_settled(&mut self.focus_settled, outcome);
         self.resolve_focus()
+    }
+
+    /// Settles the launch this view asked for, exactly as a focus settles:
+    /// only its own completion hands the keyboard over, to the pane the
+    /// daemon already focused under `focus_created`.
+    fn settle_launch(
+        &mut self,
+        outcome: &crate::control_plane::public_contracts::ui_session::CommandOutcome,
+    ) -> bool {
+        record_settled(&mut self.launch_settled, outcome);
+        self.resolve_launch()
     }
 
     /// Matches the settled outcome against this view's focus id once both are
     /// known. Returns whether that focus completed.
     fn resolve_focus(&mut self) -> bool {
-        use tokio::sync::oneshot::error::TryRecvError;
-        if let Some(receipt) = &mut self.focus_receipt {
-            match receipt.try_recv() {
-                Ok(id) => {
-                    self.focus_command_id = Some(id);
-                    self.focus_receipt = None;
-                }
-                Err(TryRecvError::Closed) => self.focus_receipt = None,
-                Err(TryRecvError::Empty) => {}
+        match resolve_tracked(
+            &mut self.focus_receipt,
+            &mut self.focus_command_id,
+            &mut self.focus_settled,
+        ) {
+            Some(completed) => {
+                self.focus_landed = completed;
+                completed
             }
+            None => false,
         }
-        let Some(id) = self.focus_command_id.as_deref() else {
-            return false;
-        };
-        let Some((_, completed)) = self
-            .focus_settled
-            .take_if(|(settled, _)| settled.as_str() == id)
-        else {
-            return false;
-        };
-        self.focus_command_id = None;
-        self.focus_landed = completed;
-        completed
     }
 
-    /// Whether a focus this view asked for has landed, so the keyboard is due to move.
+    /// Matches the settled outcome against this view's launch id once both are
+    /// known. Returns whether that launch completed.
+    fn resolve_launch(&mut self) -> bool {
+        match resolve_tracked(
+            &mut self.launch_receipt,
+            &mut self.launch_command_id,
+            &mut self.launch_settled,
+        ) {
+            Some(completed) => {
+                self.launch_landed = completed;
+                completed
+            }
+            None => false,
+        }
+    }
+
+    /// Whether a focus or a launch this view asked for has landed, so the
+    /// keyboard is due to move. Taken once, whichever landed it.
     pub fn take_focus_handoff(&mut self) -> bool {
         self.resolve_focus();
-        std::mem::take(&mut self.focus_landed)
+        self.resolve_launch();
+        let focus = std::mem::take(&mut self.focus_landed);
+        let launch = std::mem::take(&mut self.launch_landed);
+        focus || launch
     }
 
     /// A focus that failed because no client was attached: the place to open a
@@ -2574,6 +2663,50 @@ mod tests {
         );
         send.send("late".to_owned()).unwrap();
         assert!(app.take_focus_handoff(), "the earlier answer completes it");
+    }
+
+    #[test]
+    fn a_completed_launch_hands_the_keyboard_over_and_a_refused_one_does_not() {
+        use crate::control_plane::public_contracts::ui_session::{CommandOutcome, CommandStatus};
+        let mut state = ObservationState::new();
+        state.apply_success(crate::model::testing::fleet());
+        let mut app = App::sidebar();
+        app.refresh(&state);
+        app.toggle_expanded();
+
+        let (send, receipt) = tokio::sync::oneshot::channel();
+        app.launch_receipt = Some(receipt);
+        send.send("launch".to_owned()).unwrap();
+        app.settle_launch(&CommandOutcome::new("other", CommandStatus::Completed));
+        assert!(
+            !app.take_focus_handoff(),
+            "another operation is not the launch"
+        );
+        app.settle_launch(&CommandOutcome::new("launch", CommandStatus::Admitted));
+        assert!(
+            !app.take_focus_handoff(),
+            "an admitted launch has not landed"
+        );
+        app.settle_launch(&CommandOutcome::new("launch", CommandStatus::Refused));
+        assert!(!app.take_focus_handoff());
+        app.settle_launch(&CommandOutcome::new("launch", CommandStatus::Completed));
+        assert!(
+            !app.take_focus_handoff(),
+            "a settled refusal ended the launch, so a later completion is not ours"
+        );
+
+        let (send, receipt) = tokio::sync::oneshot::channel();
+        app.launch_receipt = Some(receipt);
+        app.launch_command_id = None;
+        app.launch_settled = None;
+        app.settle_launch(&CommandOutcome::new("second", CommandStatus::Completed));
+        assert!(
+            !app.take_focus_handoff(),
+            "not ours until the receipt names it"
+        );
+        send.send("second".to_owned()).unwrap();
+        assert!(app.take_focus_handoff(), "the completed launch hands over");
+        assert!(!app.take_focus_handoff(), "and the hand-over is taken once");
     }
 
     #[test]

@@ -618,9 +618,11 @@ pub(crate) fn launch_plan(
         effect: Effect::Domain(Box::new(Command::new(
             REQUESTER,
             DomainAction::Create {
+                // No focus override: the daemon's `focus_created` decides, so a
+                // launch lands focused unless the operator configured otherwise.
                 request: CreateRequest::Tab {
                     workspace_id,
-                    focus: Some(false),
+                    focus: None,
                 },
                 label: None,
                 recipe: Some(crate::control_plane::containers::Recipe::Managed {
@@ -1106,9 +1108,14 @@ mod tests {
                 request,
                 &CreateRequest::Tab {
                     workspace_id: "wB".into(),
-                    focus: Some(false),
+                    focus: None,
                 },
-                "{kind:?} launches into its workspace"
+                "{kind:?} launches into its workspace without a focus override"
+            );
+            let wire = command.record_request(&launch.request_id);
+            assert!(
+                wire.params.pointer("/request/focus").is_none(),
+                "{kind:?} sends no focus field, so the daemon's focus_created applies"
             );
             let Some(crate::control_plane::containers::Recipe::Managed { command, .. }) = recipe
             else {
