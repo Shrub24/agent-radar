@@ -30,6 +30,34 @@ presentation SHALL NOT remove authority or bypass confirmation and revalidation.
 - **WHEN** a management key is pressed in the sidebar
 - **THEN** it reaches the same action and confirmation path as the dashboard
 
+### Requirement: Global hotkeys run sidebar commands on the focused pane
+
+The workspace host SHALL bind a configurable leader key (default `F9`) that switches the client to a `radar` key table. Keys in that table, from a configurable key-to-command map defaulting to `L` launch, `a` add-tab, `r` restart, `R` reload and `D` close, SHALL run `radar act <command>`.
+
+#### Scenario: Leader then letter
+
+- **WHEN** the operator presses the leader key and then a table letter in a workspace
+- **THEN** the matching `radar act` command runs on the pane the terminal is focused on, through the shared session
+
+#### Scenario: Configured leader and map
+
+- **WHEN** `[hotkeys]` names another leader key and table
+- **THEN** the host binds that leader and exactly the configured keys to the configured commands
+
+### Requirement: `radar act` submits the sidebar's command on the focused pane
+
+`radar act` SHALL submit the same shared command the sidebar's key submits, with the implicit observed-focus target, through the UI session, and SHALL NOT simulate sidebar keystrokes. A launch SHALL carry the invoking terminal's `SHELL`, `PATH` and configured launch command. A needed confirmation SHALL be presented by an attached frontend; unclaimed, the command SHALL refuse and change nothing. A refusal SHALL print its reason and exit non-zero.
+
+#### Scenario: No presenter attached
+
+- **WHEN** a command that needs confirmation is run and no attached frontend claims its question
+- **THEN** it refuses, prints that no presenter is attached, and nothing is changed
+
+#### Scenario: Refused target
+
+- **WHEN** there is no current focused target for the command
+- **THEN** `radar act` exits non-zero and prints the refusal reason
+
 ### Requirement: Modals float over the whole workspace where the host can
 
 Where the host supports full-workspace popups, the sidebar SHALL request one detached presenter for the session's captured interaction rather than draw it in the narrow pane or reconstruct another App. The presenter SHALL submit its result directly to the session. Missing or changed targets SHALL refuse without selecting a default replacement.

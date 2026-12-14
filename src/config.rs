@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use ratatui::style::Color;
 use serde::Deserialize;
 
+use crate::cli::ActCommand;
 use crate::process_icons::PROCESS_ICONS;
 
 /// Every colour Radar draws, by the role it plays.
@@ -265,6 +266,35 @@ pub struct SidebarConfig {
     pub focus_command: Option<Vec<String>>,
 }
 
+/// The workspace host's global hotkeys: a leader key that opens the `radar`
+/// key table, and the table's keys, each naming the `radar act` command it runs
+/// on the focused pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotkeysConfig {
+    /// The tmux key that switches the client to the `radar` table.
+    pub leader: String,
+    /// Table keys by tmux key name, each running its `radar act` command.
+    pub keys: BTreeMap<String, ActCommand>,
+}
+
+impl Default for HotkeysConfig {
+    fn default() -> Self {
+        Self {
+            leader: "F9".to_string(),
+            keys: [
+                ("L", ActCommand::Launch),
+                ("a", ActCommand::AddTab),
+                ("r", ActCommand::Restart),
+                ("R", ActCommand::Reload),
+                ("D", ActCommand::Close),
+            ]
+            .into_iter()
+            .map(|(key, command)| (key.to_string(), command))
+            .collect(),
+        }
+    }
+}
+
 /// The loaded configuration: defaults with any file's choices applied.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -284,6 +314,8 @@ pub struct Config {
     pub tui: TuiConfig,
     /// How `radar sidebar` asks its host terminal to hide and unhide it.
     pub sidebar: SidebarConfig,
+    /// The workspace host's global hotkey leader and key table.
+    pub hotkeys: HotkeysConfig,
 }
 
 impl Default for Config {
@@ -298,6 +330,7 @@ impl Default for Config {
             projects: ProjectsConfig::default(),
             tui: TuiConfig::default(),
             sidebar: SidebarConfig::default(),
+            hotkeys: HotkeysConfig::default(),
         }
     }
 }
@@ -535,6 +568,32 @@ impl Config {
                 *slot = Some(command);
             }
         }
+        let hotkeys = file.hotkeys.unwrap_or_default();
+        if let Some(leader) = hotkeys.leader {
+            let leader = leader.trim();
+            if leader.is_empty() || leader.chars().any(char::is_whitespace) {
+                return Err("hotkeys.leader: name one tmux key, for example \"F9\"".to_string());
+            }
+            config.hotkeys.leader = leader.to_string();
+        }
+        if let Some(keys) = hotkeys.keys {
+            let mut table = BTreeMap::new();
+            for (key, word) in keys {
+                let key = key.trim();
+                if key.is_empty() || key.chars().any(|ch| ch.is_whitespace() || ch == ';') {
+                    return Err(format!("hotkeys.keys: `{key}` is not one tmux key"));
+                }
+                let command = ActCommand::parse(word.trim()).ok_or_else(|| {
+                    let names: Vec<&str> = ActCommand::ALL.iter().map(ActCommand::as_str).collect();
+                    format!(
+                        "hotkeys.keys.{key}: `{word}` is not an act command; use one of {}",
+                        names.join(", ")
+                    )
+                })?;
+                table.insert(key.to_string(), command);
+            }
+            config.hotkeys.keys = table;
+        }
         Ok(config)
     }
 
@@ -712,6 +771,20 @@ impl Config {
                 out.push_str(&format!("{name} = [{}]\n", quoted.join(", ")));
             }
         }
+        out.push_str(
+            "\n# Global hotkeys in the workspace host. The leader key switches the client to\n\
+             # the `radar` key table; a key there runs `radar act <command>` on the pane\n\
+             # the terminal is focused on, exactly as the sidebar's own key would.\n\
+             [hotkeys]\n\
+             # the tmux key that opens the table\n",
+        );
+        out.push_str(&format!("leader = {:?}\n", self.hotkeys.leader));
+        out.push_str(
+            "\n# Keys in the `radar` table, each naming the act command it runs.\n[hotkeys.keys]\n",
+        );
+        for (key, command) in &self.hotkeys.keys {
+            out.push_str(&format!("{key:?} = {:?}\n", command.as_str()));
+        }
         out
     }
 }
@@ -879,6 +952,7 @@ struct FileConfig {
     projects: Option<FileProjects>,
     tui: Option<FileTui>,
     sidebar: Option<FileSidebar>,
+    hotkeys: Option<FileHotkeys>,
     /// The table `[server]` replaced, kept only so its contents are reported.
     daemon: Option<toml::Value>,
 }
@@ -902,6 +976,13 @@ struct FileAgents {
 struct FileProjects {
     source: Option<Vec<String>>,
     base: Option<std::path::PathBuf>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct FileHotkeys {
+    leader: Option<String>,
+    keys: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1249,6 +1330,56 @@ htop = "none"
         );
         let error = Config::parse("[server]\nfocus_created = \"yes\"\n").expect_err("not a bool");
         assert!(error.contains("focus_created"), "{error}");
+    }
+
+    #[test]
+    fn global_hotkeys_default_to_f9_and_the_sidebar_letters() {
+        let config = Config::default();
+        assert_eq!(config.hotkeys.leader, "F9");
+        assert_eq!(
+            config.hotkeys.keys,
+            [
+                ("L", ActCommand::Launch),
+                ("a", ActCommand::AddTab),
+                ("r", ActCommand::Restart),
+                ("R", ActCommand::Reload),
+                ("D", ActCommand::Close),
+            ]
+            .into_iter()
+            .map(|(key, command)| (key.to_string(), command))
+            .collect::<BTreeMap<_, _>>()
+        );
+        // A file that names nothing about hotkeys keeps the defaults.
+        assert_eq!(Config::parse("").expect("parses").hotkeys, config.hotkeys);
+    }
+
+    #[test]
+    fn global_hotkeys_are_configurable_refuse_unknown_commands_and_round_trip() {
+        let config = Config::parse(
+            "[hotkeys]\nleader = \"F7\"\n[hotkeys.keys]\nx = \"close\"\nq = \"launch\"\n",
+        )
+        .expect("parses");
+        assert_eq!(config.hotkeys.leader, "F7");
+        assert_eq!(config.hotkeys.keys.get("x"), Some(&ActCommand::Close));
+        assert_eq!(config.hotkeys.keys.get("q"), Some(&ActCommand::Launch));
+        assert_eq!(
+            config.hotkeys.keys.len(),
+            2,
+            "the table replaces, not extends"
+        );
+        assert_eq!(
+            Config::parse(&config.to_document()).expect("round trips"),
+            config
+        );
+        assert_eq!(
+            Config::parse(&Config::default().to_document()).expect("round trips"),
+            Config::default()
+        );
+        // A key naming no act command, and a leader naming no single key, are
+        // refused rather than bound to nothing.
+        assert!(Config::parse("[hotkeys.keys]\nx = \"focus\"\n").is_err());
+        assert!(Config::parse("[hotkeys]\nleader = \"\"\n").is_err());
+        assert!(Config::parse("[hotkeys]\nleader = \"F9 F10\"\n").is_err());
     }
 
     #[test]

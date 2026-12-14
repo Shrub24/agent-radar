@@ -11,7 +11,7 @@
 //! hidden from help, and the tests pin them against the constants the daemon
 //! writes.
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 /// The configuration Radar reads, printed with `--print-config`.
 const CONFIGURATION: &str = "\
@@ -54,6 +54,12 @@ pub enum Invocation {
         /// Existing session on the daemon's tmux server; omit for tmux's default.
         #[arg(long)]
         session: Option<String>,
+    },
+    /// Run one sidebar command on the pane the terminal is focused on, through
+    /// the shared UI session; the same command the sidebar's key runs.
+    Act {
+        /// The command to run.
+        command: ActCommand,
     },
     /// Present one daemon-owned interaction in a detached terminal.
     #[command(hide = true)]
@@ -121,6 +127,53 @@ pub enum Invocation {
         #[arg(long)]
         server: String,
     },
+}
+
+/// One command `radar act` submits to the shared UI session: the sidebar
+/// commands that act on the focused pane rather than on a selected row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum ActCommand {
+    /// Launch the configured managed agent (`L` in the sidebar).
+    Launch,
+    /// Add an empty tab to the focused pane's workspace (`a`).
+    #[value(name = "add-tab")]
+    AddTab,
+    /// Restart the focused agent (`r`).
+    Restart,
+    /// Reload the focused pane's container recipe (`R`).
+    Reload,
+    /// Close the focused row (`D`).
+    Close,
+}
+
+impl ActCommand {
+    /// Every command, in the order `radar act` means them.
+    pub const ALL: [Self; 5] = [
+        Self::Launch,
+        Self::AddTab,
+        Self::Restart,
+        Self::Reload,
+        Self::Close,
+    ];
+
+    /// The word the command is spelled with, on the command line and in
+    /// `[hotkeys]` configuration alike: one spelling for both.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Launch => "launch",
+            Self::AddTab => "add-tab",
+            Self::Restart => "restart",
+            Self::Reload => "reload",
+            Self::Close => "close",
+        }
+    }
+
+    /// The command a word names, or `None` when it names none.
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|command| command.as_str() == word)
+    }
 }
 
 /// A lifecycle action for the daemon's own user units.
@@ -291,6 +344,27 @@ mod tests {
                 yes: true
             })
         ));
+    }
+
+    /// Every `act` word parses to its command, and a word that is not one of
+    /// them is refused by the parser rather than run as something else.
+    #[test]
+    fn every_act_command_word_parses_and_an_unknown_word_is_refused() {
+        for command in ActCommand::ALL {
+            let cli = Cli::try_parse_from(["radar", "act", command.as_str()])
+                .unwrap_or_else(|error| panic!("{} parses: {error}", command.as_str()));
+            assert!(matches!(
+                cli.invocation,
+                Some(Invocation::Act { command: parsed }) if parsed == command
+            ));
+        }
+        assert!(
+            Cli::try_parse_from(["radar", "act"]).is_err(),
+            "a command is required"
+        );
+        assert!(Cli::try_parse_from(["radar", "act", "focus"]).is_err());
+        assert_eq!(ActCommand::parse("add-tab"), Some(ActCommand::AddTab));
+        assert_eq!(ActCommand::parse("add_tab"), None);
     }
 
     /// `radar server start` names the configured server, so the name is optional.

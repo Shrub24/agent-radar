@@ -1,5 +1,7 @@
 //! Frontend-owned discovery and terminal hosting. Interaction state stays in the daemon.
-use crate::control_plane::public_contracts::ui_session::{InteractionStage, UiAction};
+use crate::control_plane::public_contracts::ui_session::{
+    Blocking, InteractionKind, InteractionStage, UiAction,
+};
 use crate::ui_session::client::Wake;
 use crate::{App, config::ProjectsConfig};
 use std::process::ExitStatus;
@@ -23,6 +25,16 @@ enum Progress {
     Presented,
 }
 
+/// Whether this frontend presents a blocking interaction. Its owner's
+/// interactions are its own to present, and a confirmation is any frontend's to
+/// present: it needs nothing prepared by its owner, so the view the operator is
+/// looking at may claim it — the sidebar presenting a question a one-shot
+/// `radar act` opened, for instance. A project picker's choices are gathered
+/// by its owner, so another frontend presenting one could never answer it.
+fn presents(blocking: &Blocking, attachment_id: &str) -> bool {
+    blocking.owner == attachment_id || blocking.kind == InteractionKind::Confirm
+}
+
 impl Presentation {
     pub fn poll(
         &mut self,
@@ -38,7 +50,7 @@ impl Presentation {
             .state
             .blocking
             .as_ref()
-            .filter(|b| b.owner == mirror.attachment_id)
+            .filter(|b| presents(b, &mirror.attachment_id))
         else {
             self.current = None;
             return false;
@@ -146,5 +158,44 @@ impl Presentation {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control_plane::public_contracts::ui_session::SharedCommand;
+
+    fn blocking(owner: &str, kind: InteractionKind) -> Blocking {
+        Blocking {
+            interaction_id: "interaction".into(),
+            command: SharedCommand::Restart,
+            stage: InteractionStage::AwaitingResult,
+            owner: owner.into(),
+            presenter: None,
+            choices: Vec::new(),
+            note: None,
+            kind,
+            prompt: None,
+            losses: Vec::new(),
+        }
+    }
+
+    /// A frontend presents its own interactions of either kind, another
+    /// frontend's confirmation, and never another frontend's project picker:
+    /// only the owner gathered its choices, so only the owner can answer it.
+    #[test]
+    fn a_frontend_claims_foreign_confirmations_but_not_foreign_project_pickers() {
+        for kind in [InteractionKind::Confirm, InteractionKind::Project] {
+            assert!(presents(&blocking("me", kind), "me"), "its own {kind:?}");
+        }
+        assert!(presents(
+            &blocking("act", InteractionKind::Confirm),
+            "sidebar"
+        ));
+        assert!(!presents(
+            &blocking("act", InteractionKind::Project),
+            "sidebar"
+        ));
     }
 }

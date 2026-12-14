@@ -4,9 +4,10 @@
 use std::io;
 use std::process::Command;
 
-use crate::config::SidebarConfig;
+use crate::config::{Config, HotkeysConfig, SidebarConfig};
 
-pub fn launch(backend: &str, session: Option<&str>) -> io::Result<()> {
+pub fn launch(config: &Config, session: Option<&str>) -> io::Result<()> {
+    let backend = config.server.tmux_server.as_str();
     let tmux = crate::service::program("RADAR_TMUX", "tmux");
     let radar = std::env::current_exe()?;
     let radar = radar.to_string_lossy();
@@ -105,8 +106,9 @@ pub fn launch(backend: &str, session: Option<&str>) -> io::Result<()> {
         attach.extend(["sh", "-c", WAIT_THEN_ATTACH, "sh", &tmux_word, backend]);
         attach.extend(session);
         run(&attach)?;
-        for binding in bindings() {
-            run(&binding)?;
+        for binding in bindings(&radar, &config.hotkeys) {
+            let arguments: Vec<&str> = binding.iter().map(String::as_str).collect();
+            run(&arguments)?;
         }
         // A workspace nobody is attached to has nothing left to show. Set once a
         // client has attached: tmux destroys an unattached session on its next
@@ -165,25 +167,58 @@ pub fn opens_empty() -> bool {
 /// line becomes two commands: the binding takes the first half and the rest runs
 /// immediately. That is how `send-keys -t %0 Z` fired on every workspace launch
 /// and flipped the sidebar to the full dashboard before anyone pressed a key.
-fn bindings() -> [[&'static str; 4]; 4] {
-    [
-        ["bind-key", "-n", "F8", "detach-client"],
-        ["bind-key", "-n", "F10", "select-pane -t %0"],
+fn bindings(radar: &str, hotkeys: &HotkeysConfig) -> Vec<Vec<String>> {
+    let owned = |args: &[&str]| {
+        args.iter()
+            .map(|arg| arg.to_string())
+            .collect::<Vec<String>>()
+    };
+    let mut bindings = vec![
+        owned(&["bind-key", "-n", "F8", "detach-client"]),
+        owned(&["bind-key", "-n", "F10", "select-pane -t %0"]),
         // Expand sends the sidebar its own toggle, so the mode and the zoom change
         // together, from either pane.
-        [
+        owned(&[
             "bind-key",
             "-n",
             "F11",
             "select-pane -t %0 ; send-keys -t %0 Z",
-        ],
-        [
+        ]),
+        owned(&[
             "bind-key",
             "-n",
             "F12",
             "if-shell -F \"#{window_zoomed_flag}\" \"send-keys -t %0 Z ; select-pane -t %1\" \"select-pane -t %1\"",
+        ]),
+        // The leader key switches the client to the `radar` table, where the
+        // configured keys run `radar act` instead of reaching the pane.
+        vec![
+            "bind-key".to_string(),
+            "-n".to_string(),
+            hotkeys.leader.clone(),
+            "switch-client -T radar".to_string(),
         ],
-    ]
+    ];
+    for (key, command) in &hotkeys.keys {
+        bindings.push(vec![
+            "bind-key".to_string(),
+            "-T".to_string(),
+            "radar".to_string(),
+            key.clone(),
+            format!(
+                "run-shell '{} act {}'",
+                shell_quote(radar),
+                command.as_str()
+            ),
+        ]);
+    }
+    bindings
+}
+
+/// One shell word, single-quoted: a radar path with spaces or quotes in it is
+/// still taken as the one program `run-shell` runs.
+fn shell_quote(word: &str) -> String {
+    word.replace('\'', "'\\''")
 }
 
 /// Host commands for a sidebar created by this launcher, not a terminal split.
@@ -381,17 +416,16 @@ mod tests {
 
     #[test]
     fn a_host_binding_keeps_its_whole_command_as_one_argument() {
-        for binding in bindings() {
+        for binding in bindings("/bin/radar", &HotkeysConfig::default()) {
             assert_eq!(binding[0], "bind-key");
-            assert_eq!(binding[1], "-n");
             assert!(
-                !binding.contains(&";"),
+                !binding.iter().any(|arg| arg == ";"),
                 "{} is split into two commands, so tmux runs the second one at once",
                 binding[2]
             );
         }
 
-        let f11 = bindings()
+        let f11 = bindings("/bin/radar", &HotkeysConfig::default())
             .into_iter()
             .find(|binding| binding[2] == "F11")
             .expect("F11 focuses the sidebar and expands it");
@@ -400,7 +434,7 @@ mod tests {
             "the focus and the toggle run in that order when the key is pressed"
         );
 
-        let f12 = bindings()
+        let f12 = bindings("/bin/radar", &HotkeysConfig::default())
             .into_iter()
             .find(|binding| binding[2] == "F12")
             .expect("F12 returns to the agents");
@@ -408,6 +442,94 @@ mod tests {
             f12[3].contains("-F \"#{window_zoomed_flag}\""),
             "an unquoted format is expanded when the key is bound, leaving if-shell no argument"
         );
+    }
+
+    /// The leader key opens the `radar` table, and each default table key runs
+    /// its `radar act` command as one whole binding command.
+    #[test]
+    fn the_leader_opens_the_radar_table_with_the_default_act_keys() {
+        let bindings = bindings("/bin/radar", &HotkeysConfig::default());
+        let leader = bindings
+            .iter()
+            .find(|binding| binding[2] == "F9")
+            .expect("the default leader is bound in the root table");
+        assert_eq!(
+            leader,
+            &["bind-key", "-n", "F9", "switch-client -T radar"],
+            "the leader switches the client to the radar table and nowhere else"
+        );
+        for (key, word) in [
+            ("L", "launch"),
+            ("a", "add-tab"),
+            ("r", "restart"),
+            ("R", "reload"),
+            ("D", "close"),
+        ] {
+            let binding = bindings
+                .iter()
+                .find(|binding| binding[1] == "-T" && binding[3] == key)
+                .unwrap_or_else(|| panic!("table key {key} is bound"));
+            assert_eq!(binding[2], "radar", "{key} is in the radar table");
+            assert_eq!(binding[4], format!("run-shell '/bin/radar act {word}'"));
+        }
+    }
+
+    /// A configured leader and table replace the defaults whole: the keys the
+    /// configuration names are the keys bound, running the commands it names.
+    #[test]
+    fn a_configured_leader_and_table_replace_the_defaults() {
+        let hotkeys = HotkeysConfig {
+            leader: "F7".to_string(),
+            keys: [("x".to_string(), crate::cli::ActCommand::Close)].into(),
+        };
+        let bindings = bindings("/path with spaces/radar", &hotkeys);
+        assert!(
+            bindings
+                .iter()
+                .any(|b| b == &["bind-key", "-n", "F7", "switch-client -T radar"]),
+            "the configured leader opens the table: {bindings:?}"
+        );
+        assert!(!bindings.iter().any(|b| b[2] == "F9"), "no default leader");
+        let table = bindings.iter().filter(|b| b[1] == "-T").collect::<Vec<_>>();
+        assert_eq!(table.len(), 1, "only the configured key is in the table");
+        assert_eq!(table[0][3], "x");
+        assert_eq!(
+            table[0][4], "run-shell '/path with spaces/radar act close'",
+            "a path with spaces stays one shell word"
+        );
+    }
+
+    /// The bindings as tmux itself holds them: installing them on a disposable
+    /// server puts the leader in the root table and every act command in the
+    /// `radar` table tmux lists by that name.
+    #[test]
+    fn tmux_holds_the_leader_and_radar_table_as_bound() {
+        let Some(workspace) = Workspace::start("leader") else {
+            return;
+        };
+        for binding in bindings("/bin/radar", &HotkeysConfig::default()) {
+            let arguments: Vec<&str> = binding.iter().map(String::as_str).collect();
+            workspace.tmux(&arguments);
+        }
+        let root = workspace.tmux(&["list-keys", "-T", "root"]);
+        assert!(root.contains("F9"), "the leader is a root binding:\n{root}");
+        assert!(
+            root.contains("switch-client -T radar"),
+            "the leader opens the radar table:\n{root}"
+        );
+        let table = workspace.tmux(&["list-keys", "-T", "radar"]);
+        for word in [
+            "act launch",
+            "act add-tab",
+            "act restart",
+            "act reload",
+            "act close",
+        ] {
+            assert!(
+                table.contains(word),
+                "{word} is in the radar table:\n{table}"
+            );
+        }
     }
 
     #[test]

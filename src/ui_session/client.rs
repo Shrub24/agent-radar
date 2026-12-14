@@ -110,7 +110,8 @@ struct Pending {
     action: dto::UiAction,
     gate: u64,
     incarnation: u64,
-    receipt: Option<oneshot::Sender<String>>,
+    /// Called once with the session's answer, when there is one to give.
+    receipt: Option<Box<dyn FnOnce(dto::ActionOutcome) + Send>>,
     _count: PendingCount,
 }
 
@@ -200,13 +201,44 @@ impl UiClient {
         self.enqueue(action, None);
     }
 
+    /// Queues an action and answers with the request id the session froze for
+    /// it, when it froze one. A refused action sends nothing.
     pub fn submit_tracked(&self, action: dto::UiAction) -> oneshot::Receiver<String> {
         let (sender, receipt) = oneshot::channel();
-        self.enqueue(action, Some(sender));
+        self.enqueue(
+            action,
+            Some(Box::new(move |outcome| {
+                if let dto::ActionOutcome::Applied { request_id, .. }
+                | dto::ActionOutcome::Replayed { request_id, .. } = outcome
+                    && let Some(request_id) = request_id
+                {
+                    let _ = sender.send(request_id);
+                }
+            })),
+        );
         receipt
     }
 
-    fn enqueue(&self, action: dto::UiAction, receipt: Option<oneshot::Sender<String>>) {
+    /// Queues an action for a caller that will not outlive its answer, and sends
+    /// that answer whole: applied, refused and busy alike. The sender is
+    /// dropped without sending when the attachment ends before an answer, so a
+    /// closed channel means the outcome is unknown, never that it was refused.
+    pub fn submit_outcome(&self, action: dto::UiAction) -> oneshot::Receiver<dto::ActionOutcome> {
+        let (sender, answer) = oneshot::channel();
+        self.enqueue(
+            action,
+            Some(Box::new(move |outcome| {
+                let _ = sender.send(outcome);
+            })),
+        );
+        answer
+    }
+
+    fn enqueue(
+        &self,
+        action: dto::UiAction,
+        receipt: Option<Box<dyn FnOnce(dto::ActionOutcome) + Send>>,
+    ) {
         let shown = *locked(&self.inner.shown);
         if action.is_ordinary() && self.inner.observed_gate.load(Ordering::SeqCst) != shown.gate {
             return;
@@ -728,10 +760,19 @@ async fn action_pump(
         };
         if pending.incarnation != inner.incarnation.load(Ordering::SeqCst) {
             inner.resync.store(true, Ordering::SeqCst);
+            if let Some(receipt) = pending.receipt {
+                receipt(dto::ActionOutcome::Detached);
+            }
             continue;
         }
         let ordinary = pending.action.is_ordinary();
         if ordinary && inner.observed_gate.load(Ordering::SeqCst) != pending.gate {
+            if let Some(receipt) = pending.receipt {
+                receipt(dto::ActionOutcome::Refused {
+                    code: dto::RefusalCode::StaleGate,
+                    message: "the screen changed under that input".to_string(),
+                });
+            }
             continue;
         }
         let id = next_id(inner);
@@ -772,22 +813,11 @@ async fn action_pump(
                 return Err("the action result was lost with the connection".into());
             }
         };
-        match outcome {
-            dto::ActionOutcome::Applied {
-                update_id,
-                request_id,
-                ..
-            }
-            | dto::ActionOutcome::Replayed {
-                update_id,
-                request_id,
-                ..
-            } => {
+        match &outcome {
+            dto::ActionOutcome::Applied { update_id, .. }
+            | dto::ActionOutcome::Replayed { update_id, .. } => {
                 number += 1;
-                inner.floor.fetch_max(update_id, Ordering::SeqCst);
-                if let (Some(receipt), Some(request_id)) = (pending.receipt, request_id) {
-                    let _ = receipt.send(request_id);
-                }
+                inner.floor.fetch_max(*update_id, Ordering::SeqCst);
             }
             // Not accepted, so the number was never consumed.
             dto::ActionOutcome::Busy => {
@@ -801,8 +831,14 @@ async fn action_pump(
             | dto::ActionOutcome::ReceiptExpired
             | dto::ActionOutcome::Detached => {
                 inner.resync.store(true, Ordering::SeqCst);
+                if let Some(receipt) = pending.receipt {
+                    receipt(outcome);
+                }
                 return Err("the attachment lost its place in the action order".into());
             }
+        }
+        if let Some(receipt) = pending.receipt {
+            receipt(outcome);
         }
     }
 }
@@ -845,6 +881,73 @@ mod tests {
         assert_eq!(inner.pending.load(Ordering::SeqCst), 1);
         drop(pumping);
         assert_eq!(inner.pending.load(Ordering::SeqCst), 0);
+    }
+
+    /// A caller waiting on its outcome is answered for a refusal and for busy,
+    /// not only for an applied action: a one-shot that waited only for success
+    /// would hang on exactly the answers it exists to report.
+    #[tokio::test]
+    async fn a_waiting_outcome_receives_refusals_and_busy_too() {
+        let client = UiClient::start(
+            &tokio::runtime::Handle::current(),
+            PathBuf::from("unused-test-socket"),
+            dto::AttachmentRole::Dashboard,
+            Wake::default(),
+        );
+        client.supervisor.abort();
+        let inner = Arc::clone(&client.inner);
+        let (queue, mut actions) = mpsc::channel(2);
+        let (outgoing, mut requests) = mpsc::channel(2);
+        let replies = Arc::new(Mutex::new(HashMap::new()));
+        let pump_replies = Arc::clone(&replies);
+        let pump_inner = Arc::clone(&inner);
+        let pumping = tokio::spawn(async move {
+            action_pump(&pump_inner, &mut actions, &outgoing, &pump_replies).await
+        });
+        let mut waiting = Vec::new();
+        for _ in 0..2 {
+            let (sender, answer) = oneshot::channel();
+            waiting.push(answer);
+            queue
+                .send(Pending {
+                    action: dto::UiAction::CycleOrder,
+                    gate: 0,
+                    incarnation: 0,
+                    receipt: Some(Box::new(move |outcome| {
+                        let _ = sender.send(outcome);
+                    })),
+                    _count: PendingCount(Arc::clone(&inner)),
+                })
+                .await
+                .unwrap();
+        }
+        let refusal = dto::ActionOutcome::Refused {
+            code: dto::RefusalCode::Blocked,
+            message: "an interaction is open".to_string(),
+        };
+        for outcome in [refusal.clone(), dto::ActionOutcome::Busy] {
+            let request = requests.recv().await.expect("the pump sends");
+            let reply = locked(&replies)
+                .remove(&request.id)
+                .expect("the pump registered its reply");
+            if reply
+                .send(Answered {
+                    reply: DuplexReply::Action { outcome },
+                    content: Vec::new(),
+                })
+                .is_err()
+            {
+                panic!("the pump stopped waiting");
+            }
+        }
+        for (answer, expected) in waiting.into_iter().zip([refusal, dto::ActionOutcome::Busy]) {
+            let got = tokio::time::timeout(Duration::from_secs(2), answer)
+                .await
+                .expect("the outcome is delivered")
+                .expect("the sender is not dropped");
+            assert_eq!(got, expected);
+        }
+        pumping.abort();
     }
 
     #[tokio::test]

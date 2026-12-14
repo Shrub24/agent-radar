@@ -2,8 +2,10 @@
 
 Radar is alpha: breaking changes are expected and bump the minor version. The wire revision (`radar --version` prints it) is the compatibility contract with pi-radar; the version is for people.
 
-## Unreleased
+## Radar 0.15.0
 
+- `radar act <launch|add-tab|restart|reload|close>` runs a sidebar command on the pane the terminal is focused on, submitting the same shared command through the UI session as the sidebar's key. A refused target prints the reason and exits non-zero. Confirmations are presented by the attached sidebar; with no presenter attached the command refuses and changes nothing.
+- The workspace host binds a leader key, F9 by default, that opens a `radar` key table whose letters run `radar act`: `L` launch, `a` add-tab, `r` restart, `R` reload, `D` close. The leader and the key map are configurable under `[hotkeys]`.
 - A pane, tab or workspace close reports how each stopped agent ended, including the code or signal its supervisor sends just after the exit. The report was assembled when the exit was verified, before that status arrived, so it intermittently said `exited` with no completion.
 
 ## Radar 0.14.1

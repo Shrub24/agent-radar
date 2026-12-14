@@ -50,10 +50,7 @@ fn invoke(invocation: agent_radar::cli::Invocation) -> i32 {
             None => serve_daemon(),
         },
         Invocation::Workspace { session } => {
-            match agent_radar::workspace::launch(
-                &load_config().server.tmux_server,
-                session.as_deref(),
-            ) {
+            match agent_radar::workspace::launch(&load_config(), session.as_deref()) {
                 Ok(()) => 0,
                 Err(error) => {
                     eprintln!("radar workspace: {error}");
@@ -74,6 +71,7 @@ fn invoke(invocation: agent_radar::cli::Invocation) -> i32 {
             println!("{message}");
             code
         }
+        Invocation::Act { command } => run_act(command),
         Invocation::Lifecycle(action) => run_lifecycle_command(action),
         Invocation::Reset { hard, yes } => {
             let server = load_config().server.tmux_server;
@@ -664,6 +662,286 @@ fn run_presenter(interaction: &str) -> io::Result<()> {
     })
 }
 
+/// The session action an `act` command submits: the same action the sidebar's
+/// key submits, with no row, so the session acts on the observed focus. A
+/// launch carries the invoking terminal's own shell, PATH and configured
+/// command, exactly as the sidebar's `L` does; the session derives the place.
+fn act_action(
+    command: agent_radar::cli::ActCommand,
+    spec: agent_radar::control_plane::public_contracts::ui_session::LaunchSpec,
+) -> agent_radar::control_plane::public_contracts::ui_session::UiAction {
+    use agent_radar::cli::ActCommand;
+    use agent_radar::control_plane::public_contracts::ui_session::{SharedCommand, UiAction};
+    match command {
+        ActCommand::Launch => UiAction::PrepareLaunch { row: None, spec },
+        ActCommand::AddTab => UiAction::RunCommand {
+            command: SharedCommand::CreateContainer,
+            row: None,
+        },
+        ActCommand::Restart => UiAction::RunCommand {
+            command: SharedCommand::Restart,
+            row: None,
+        },
+        ActCommand::Reload => UiAction::RunCommand {
+            command: SharedCommand::ReloadContainer,
+            row: None,
+        },
+        ActCommand::Close => UiAction::RunCommand {
+            command: SharedCommand::Close,
+            row: None,
+        },
+    }
+}
+
+/// How long `radar act` waits for a presenter to claim its confirmation
+/// before refusing: a presenter claims on the next publication it sees, so
+/// this is generous for an attached sidebar and still refuses promptly when
+/// none is attached.
+const ACT_CLAIM_GRACE: Duration = Duration::from_secs(5);
+/// How long `radar act` waits for the daemon to report the outcome of the
+/// effect it accepted.
+const ACT_OUTCOME_WAIT: Duration = Duration::from_secs(60);
+
+/// Runs `radar act`: attaches to the shared UI session as one more frontend,
+/// submits the command with no row so the session resolves the focused pane,
+/// and stays attached until the session has answered — a confirmation claimed
+/// and resolved by a presenter, or the accepted effect's outcome. A refusal
+/// prints its reason and exits non-zero, so a tmux `run-shell` shows it.
+fn run_act(command: agent_radar::cli::ActCommand) -> i32 {
+    let config = load_config();
+    let action = act_action(
+        command,
+        agent_radar::control_plane::public_contracts::ui_session::LaunchSpec {
+            command: config.agents.launch_command.clone(),
+            shell: std::env::var("SHELL").unwrap_or_default(),
+            path: std::env::var_os("PATH").map(|path| path.to_string_lossy().into_owned()),
+        },
+    );
+    let selected = match control_plane::client::connect() {
+        Ok(selected) => selected,
+        Err(error) => {
+            eprintln!("radar act: {error}");
+            return 1;
+        }
+    };
+    let Some(daemon) = selected.observation else {
+        eprintln!("radar act: daemon has no observation service");
+        return 1;
+    };
+    let runtime = match session_runtime() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("radar act: {error}");
+            return 1;
+        }
+    };
+    runtime.block_on(async {
+        let wake = Wake::default();
+        let mut client = UiClient::start(
+            &tokio::runtime::Handle::current(),
+            daemon.socket().to_path_buf(),
+            AttachmentRole::Dashboard,
+            wake.clone(),
+        );
+        let code = act_on_session(&client, &wake, action).await;
+        client.shutdown().await;
+        code
+    })
+}
+
+/// Waits, briefly, for the next published state this client has not shown.
+async fn act_mirror(
+    client: &UiClient,
+    wake: &Wake,
+) -> Option<std::sync::Arc<agent_radar::ui_session::client::Mirror>> {
+    loop {
+        if let Some(mirror) = client.poll() {
+            return Some(mirror);
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(100), wake.woken()).await;
+    }
+}
+
+/// The outcome wait: the accepted effect's published status, by the request
+/// id it was frozen under — or, for a confirmation resolved while this
+/// process waited, the first operation published after it.
+async fn act_operation(
+    client: &UiClient,
+    wake: &Wake,
+    request_id: Option<String>,
+    since: Option<&str>,
+) -> i32 {
+    use agent_radar::control_plane::public_contracts::ui_session::CommandStatus;
+    let deadline = Instant::now() + ACT_OUTCOME_WAIT;
+    loop {
+        if let Some(mirror) = client.poll()
+            && let Some(operation) = &mirror.state.operation
+        {
+            let ours = match &request_id {
+                Some(id) => operation.request_id == *id,
+                None => Some(operation.request_id.as_str()) != since,
+            };
+            if ours {
+                match operation.status {
+                    CommandStatus::Completed => return 0,
+                    CommandStatus::DispatcherAccepted
+                    | CommandStatus::Admitted
+                    | CommandStatus::SubmissionUncertain => {}
+                    CommandStatus::DispatchRefused
+                    | CommandStatus::Refused
+                    | CommandStatus::Unknown => {
+                        eprintln!(
+                            "radar act: {}",
+                            operation
+                                .reason()
+                                .unwrap_or_else(|| operation.status.as_str())
+                        );
+                        return 1;
+                    }
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            eprintln!("radar act: submitted, but the daemon has not reported an outcome");
+            return 1;
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(100), wake.woken()).await;
+    }
+}
+
+async fn act_on_session(
+    client: &UiClient,
+    wake: &Wake,
+    action: agent_radar::control_plane::public_contracts::ui_session::UiAction,
+) -> i32 {
+    use agent_radar::control_plane::public_contracts::ui_session::{ActionOutcome, UiAction};
+    // The baseline first: the action is stamped with this state's gate, and
+    // the state it replaces is what a refusal's notice is read against.
+    let baseline = match tokio::time::timeout(
+        ACT_OUTCOME_WAIT.min(Duration::from_secs(10)),
+        act_mirror(client, wake),
+    )
+    .await
+    {
+        Ok(Some(mirror)) => mirror,
+        _ => {
+            eprintln!("radar act: the shared session did not answer");
+            return 1;
+        }
+    };
+    let baseline_operation = baseline
+        .state
+        .operation
+        .as_ref()
+        .map(|op| op.request_id.clone());
+    let answer = client.submit_outcome(action);
+    let outcome = match tokio::time::timeout(ACT_OUTCOME_WAIT, answer).await {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(_)) => {
+            eprintln!("radar act: the session connection ended before it answered");
+            return 1;
+        }
+        Err(_) => {
+            eprintln!("radar act: the session did not answer in time");
+            return 1;
+        }
+    };
+    let (update_id, interaction_id, request_id) = match outcome {
+        ActionOutcome::Applied {
+            update_id,
+            interaction_id,
+            request_id,
+        }
+        | ActionOutcome::Replayed {
+            update_id,
+            interaction_id,
+            request_id,
+        } => (update_id, interaction_id, request_id),
+        ActionOutcome::Refused { message, .. } => {
+            eprintln!("radar act: {message}");
+            return 1;
+        }
+        ActionOutcome::Busy => {
+            eprintln!("radar act: the session is busy; nothing was sent");
+            return 1;
+        }
+        ActionOutcome::Gap { .. } | ActionOutcome::ReceiptExpired | ActionOutcome::Detached => {
+            eprintln!("radar act: the session would not take the command");
+            return 1;
+        }
+    };
+    if let Some(request_id) = request_id {
+        return act_operation(client, wake, Some(request_id), None).await;
+    }
+    if let Some(interaction_id) = interaction_id {
+        // A confirmation: an attached frontend presents it (the sidebar, in a
+        // workspace). Unclaimed within the grace there is no presenter, so the
+        // question is cancelled rather than left blocking the session.
+        let opened = Instant::now();
+        let mut claimed = false;
+        let mut cancelled = false;
+        loop {
+            let Some(mirror) = act_mirror(client, wake).await else {
+                eprintln!("radar act: the session connection ended");
+                return 1;
+            };
+            let Some(blocking) = mirror
+                .state
+                .blocking
+                .as_ref()
+                .filter(|b| b.interaction_id == interaction_id)
+            else {
+                if cancelled {
+                    eprintln!(
+                        "radar act: no presenter is attached to confirm; nothing was changed"
+                    );
+                    return 1;
+                }
+                // Resolution and its dispatch publish together: an accepted
+                // confirmation carries its operation here, a cancelled one none.
+                let accepted = mirror
+                    .state
+                    .operation
+                    .as_ref()
+                    .map(|op| op.request_id.as_str())
+                    != baseline_operation.as_deref();
+                if accepted {
+                    return act_operation(client, wake, None, baseline_operation.as_deref()).await;
+                }
+                eprintln!("radar act: the confirmation was cancelled; nothing was changed");
+                return 1;
+            };
+            claimed |= blocking.presenter.is_some();
+            if !claimed && !cancelled && opened.elapsed() >= ACT_CLAIM_GRACE {
+                cancelled = true;
+                client.submit(UiAction::CancelInteraction {
+                    interaction_id: interaction_id.clone(),
+                });
+            }
+        }
+    }
+    // Applied with neither a frozen request nor a question: the session froze
+    // nothing and left its reason as the interaction notice.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let Some(mirror) = act_mirror(client, wake).await else {
+            break;
+        };
+        if mirror.update_id >= update_id {
+            match &mirror.state.interaction_notice {
+                Some(notice) => eprintln!("radar act: {notice}"),
+                None => eprintln!("radar act: the command was not applied"),
+            }
+            return 1;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+    }
+    eprintln!("radar act: the command was not applied");
+    1
+}
+
 fn run(sidebar: bool) -> io::Result<()> {
     let mut config = load_config();
     let workspace_host = sidebar
@@ -1098,5 +1376,52 @@ impl Attach {
             self.waiting = Some(Waiting::Reply { tries });
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod act_tests {
+    use super::act_action;
+    use agent_radar::cli::ActCommand;
+    use agent_radar::control_plane::public_contracts::ui_session::{
+        LaunchSpec, SharedCommand, UiAction,
+    };
+
+    fn spec() -> LaunchSpec {
+        LaunchSpec {
+            command: vec!["pi".into()],
+            shell: "/bin/fish".into(),
+            path: Some("/usr/bin".into()),
+        }
+    }
+
+    /// Each act word submits the sidebar's own command with no row, so the
+    /// session resolves the focused pane; launch carries the invoking
+    /// terminal's spec exactly as the sidebar's `L` builds it.
+    #[test]
+    fn each_act_command_submits_its_sidebar_command_on_the_focus() {
+        for (command, shared) in [
+            (ActCommand::AddTab, SharedCommand::CreateContainer),
+            (ActCommand::Restart, SharedCommand::Restart),
+            (ActCommand::Reload, SharedCommand::ReloadContainer),
+            (ActCommand::Close, SharedCommand::Close),
+        ] {
+            assert_eq!(
+                act_action(command, spec()),
+                UiAction::RunCommand {
+                    command: shared,
+                    row: None,
+                },
+                "{} acts on the observed focus, not a chosen row",
+                command.as_str()
+            );
+        }
+        assert_eq!(
+            act_action(ActCommand::Launch, spec()),
+            UiAction::PrepareLaunch {
+                row: None,
+                spec: spec(),
+            }
+        );
     }
 }

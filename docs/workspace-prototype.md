@@ -27,6 +27,7 @@ The sidebar is on the left; keyboard focus starts in the attached agent area.
 
 | Key | Action |
 | --- | --- |
+| F9, then a letter | Run a sidebar command on the focused pane (below) |
 | F10 | Focus the sidebar |
 | F11 | Expand the sidebar to the full dashboard / return (sends the sidebar its `Z`) |
 | F12 | Focus the agent area (collapses an expanded sidebar first) |
@@ -36,8 +37,50 @@ The sidebar is on the left; keyboard focus starts in the attached agent area.
 
 The outer server is inert: no prefix (and no second prefix), an empty prefix key
 table, no status line, `escape-time 0`, no bell or activity output, and only the
-`F8`/`F10`–`F12` root bindings. Every other key reaches the pane under it. It
-loads no configuration file, so your own tmux config never applies to it.
+`F8`/`F10`–`F12` root bindings plus the F9 leader below. Every other key reaches
+the pane under it. It loads no configuration file, so your own tmux config
+never applies to it.
+
+## Global hotkeys: F9, then a letter
+
+F9 (the leader) switches the workspace client to a `radar` key table. The next
+letter runs `radar act <command>` on the pane the terminal is focused on — the
+same shared command, through the same UI session, as the sidebar's own key,
+never a simulated keystroke:
+
+| Key | Command | Sidebar key |
+| --- | --- | --- |
+| `L` | `radar act launch` | `L` |
+| `a` | `radar act add-tab` | `a` |
+| `r` | `radar act restart` | `r` |
+| `R` | `radar act reload` | `R` |
+| `D` | `radar act close` | `D` |
+
+`radar act` can equally be run by hand from any shell in an agent pane; it
+resolves its target from the session's observed focus and refuses, printing the
+reason and exiting non-zero, when there is no current focused target.
+Confirmations (`r`, `R`, a `D` that loses running work) are presented by the
+attached sidebar, as a sidebar key's are; with no presenter attached the
+command refuses and changes nothing. A launch carries the invoking terminal's
+`SHELL`, `PATH` and configured `agents.launch_command`, as the sidebar's `L`
+does.
+
+The leader key and the table are configuration, under `[hotkeys]`:
+
+```toml
+[hotkeys]
+leader = "F9"
+
+[hotkeys.keys]
+L = "launch"
+a = "add-tab"
+r = "restart"
+R = "reload"
+D = "close"
+```
+
+The `[hotkeys.keys]` table replaces the defaults whole; each value is one of
+`launch`, `add-tab`, `restart`, `reload`, `close`.
 
 The agents' server is separate and is configured in Home Manager:
 `programs.radar.tmux.configFile` sources a file of yours (for example
@@ -59,7 +102,7 @@ dashboard to open.
 The outer server is disposable: detaching from it returns to the launching
 terminal and cleans up that UI server. The inner server and agents are not
 terminated. Closing the terminal abruptly is not yet a guaranteed cleanup path.
-F10–F12 are prototype bindings, not a settled hotkey scheme.
+F9–F12 are prototype bindings, not a settled hotkey scheme.
 
 ## What this establishes — and does not
 
