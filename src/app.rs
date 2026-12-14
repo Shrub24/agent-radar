@@ -410,9 +410,6 @@ pub enum Operation {
     Close,
     /// Restart the selected managed worker through its owner.
     Restart,
-    /// Add a place inside the selected container: a tab in a workspace, or a pane
-    /// slot split from a pane.
-    CreateContainer,
     /// Run the selected pane container’s recorded recipe again in its own slot.
     ReloadContainer,
     /// Show Radar's current Pi session-presence standing.
@@ -423,7 +420,7 @@ impl Operation {
     /// Whether this operation is a container control rather than an owner request:
     /// a container control goes to the daemon, which records the container.
     pub fn is_container(self) -> bool {
-        matches!(self, Self::CreateContainer | Self::ReloadContainer)
+        matches!(self, Self::ReloadContainer)
     }
 }
 

@@ -146,8 +146,8 @@ Radar SHALL provide a standalone full-screen tree grouped by workspace. It SHALL
 
 #### Scenario: An unmanaged container
 
-- **WHEN** a workspace, tab or pane exists that Radar did not create
-- **THEN** it is shown as observed with its own identity and location, and no reload is offered for it
+- **WHEN** a workspace or pane exists that Radar did not create
+- **THEN** it is shown from the live inventory with its location, carries no container identity, and no reload is offered for it
 
 ### Requirement: Pane views over ordinary panes
 

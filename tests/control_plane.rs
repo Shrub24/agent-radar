@@ -710,6 +710,31 @@ impl MuxBackend {
         })
     }
 
+    /// The location a creation at `index` names: the configured one for the first,
+    /// and identities suffixed with the index for every later creation. Only a new
+    /// workspace gets a new workspace id; a tab or pane lives in the workspace it
+    /// names.
+    fn distinct_location(
+        configured: &CreatedLocation,
+        request: &CreateRequest,
+        index: usize,
+    ) -> CreatedLocation {
+        if index == 0 {
+            return configured.clone();
+        }
+        let suffix = |id: &Option<String>| id.as_ref().map(|id| format!("{id}-{index}"));
+        let new_workspace = matches!(request, CreateRequest::Workspace { .. });
+        CreatedLocation {
+            workspace_id: if new_workspace {
+                suffix(&configured.workspace_id)
+            } else {
+                configured.workspace_id.clone()
+            },
+            tab_id: suffix(&configured.tab_id),
+            pane_id: suffix(&configured.pane_id),
+        }
+    }
+
     /// The same backend confirming a create with this answer's identities.
     fn naming(self: &Arc<Self>, created: CreatedLocation) -> Arc<Self> {
         Arc::new(Self {
@@ -945,14 +970,18 @@ impl RuntimeProvider for MuxBackend {
         }
     }
     fn create(&self, request: &CreateRequest, _cancel: &AtomicBool) -> CreateOutcome {
-        self.created_requests
-            .lock()
-            .expect("the create list")
-            .push(request.clone());
+        // The first creation is named as configured; each later one gets its own
+        // identities, so no two recorded slots share a handle.
+        let created = {
+            let mut creates = self.created_requests.lock().expect("the create list");
+            let index = creates.len();
+            creates.push(request.clone());
+            Self::distinct_location(&self.created, request, index)
+        };
         if let Some(gate) = &self.gate {
             gate.hold();
         }
-        CreateOutcome::Completed(self.created.clone())
+        CreateOutcome::Completed(created)
     }
     fn input(&self, request: &InputRequest, _cancel: &AtomicBool) -> InputOutcome {
         self.input_requests
@@ -8896,7 +8925,7 @@ fn a_restarted_daemon_reads_its_edges_and_never_confirms_an_unchecked_location()
 #[test]
 fn spawn_edges_page_in_key_order_and_a_client_can_read_one_it_lost_the_answer_for() {
     let sandbox = Sandbox::new("spawn-page");
-    let backend = MuxBackend::new(SPAWN_PRIMITIVES).observing(&["wA:p2"]);
+    let backend = MuxBackend::new(SPAWN_PRIMITIVES).observing(&["wA:p2", "wA:p2-1", "wA:p2-2"]);
     let mut daemon = sandbox.daemon_with(backend);
     let mut client = Client::dial(daemon.path());
     let parent = registered_parent(&mut client, PARENT_INCARNATION, "wA:p1");
@@ -10820,8 +10849,8 @@ fn a_confirmed_create_records_one_owned_container() {
     );
     assert_eq!(result_record(&workspace)["outcome"], "completed");
 
-    // A tab in that workspace: the tab is the container recorded, and the
-    // workspace the runtime names is context, not a second container.
+    // A tab in that workspace is not a container: Radar records the pane slot the
+    // tab opened, under the workspace the runtime names.
     let tab = client.call(
         "mux.create",
         json!({"request": {"kind": "tab", "workspace_id": "wA", "focus": false}, "requester": "test"}),
@@ -10842,21 +10871,21 @@ fn a_confirmed_create_records_one_owned_container() {
         .iter()
         .find(|container| container["kind"] == json!("workspace"))
         .expect("the workspace container");
-    let tab_container = containers
+    let slot = containers
         .iter()
-        .find(|container| container["kind"] == json!("tab"))
-        .expect("the tab container");
-    assert_eq!(workspace_container["provenance"], "created");
+        .find(|container| container["kind"] == json!("pane"))
+        .expect("the pane slot the tab opened");
     assert_eq!(
         workspace_container["binding"],
         json!({"backend": "fake", "incarnation": Value::Null, "handle": "wA"})
     );
-    assert_eq!(tab_container["binding"]["handle"], "wA:t2");
+    // The tab is the second creation, so the fake names it with its own pane.
+    assert_eq!(slot["binding"]["handle"], "wA:p2-1");
     assert_eq!(
-        tab_container["parent"], workspace_container["container_id"],
-        "a tab is recorded under the container its workspace handle names"
+        slot["parent"], workspace_container["container_id"],
+        "a pane slot is recorded under the container its workspace handle names"
     );
-    assert!(tab_container["observed_at"].is_null());
+    assert!(slot["observed_at"].is_null());
 
     // A pane split: the target pane was never recorded, so the parent stays
     // unresolved instead of being guessed.
@@ -10871,20 +10900,22 @@ fn a_confirmed_create_records_one_owned_container() {
         .expect("containers")
         .clone();
     assert_eq!(containers.len(), 3);
-    let pane_container = containers
+    // The split names its workspace, so its pane slot sits under it like the tab's.
+    let split = containers
         .iter()
-        .find(|container| container["kind"] == json!("pane"))
-        .expect("the pane container");
-    assert_eq!(pane_container["binding"]["handle"], "wA:p2");
-    assert_eq!(pane_container["parent"], Value::Null);
+        .find(|container| {
+            container["kind"] == json!("pane") && container["container_id"] != slot["container_id"]
+        })
+        .expect("the split pane container");
+    assert_eq!(split["parent"], workspace_container["container_id"]);
 
     // One container by id, and two reads that name nothing recorded.
-    let id = pane_container["container_id"]
+    let id = split["container_id"]
         .as_str()
         .expect("a container id")
         .to_string();
     let got = client.call("topology.get", json!({"container_id": id}));
-    assert_eq!(got["result"]["container"], *pane_container);
+    assert_eq!(got["result"]["container"], *split);
     let missing = client.call("topology.get", json!({"container_id": random_uuid()}));
     assert_eq!(error_code(&missing), "not_found");
     let malformed = client.call("topology.get", json!({"container_id": "wA:p2"}));
@@ -10988,7 +11019,6 @@ fn a_spawn_records_the_pane_it_dispatched_into_as_a_container() {
         "the pane a spawn dispatched into is one container: {listed}"
     );
     assert_eq!(containers[0]["kind"], "pane");
-    assert_eq!(containers[0]["provenance"], "created");
     assert_eq!(containers[0]["binding"]["handle"], "wA:p2");
     assert_eq!(
         containers[0]["parent"],
@@ -11017,7 +11047,6 @@ fn a_radar_creation_answers_with_the_container_it_recorded() {
     let container = created["result"]["container"].clone();
     assert_eq!(container["kind"], "workspace");
     assert_eq!(container["label"], "work");
-    assert_eq!(container["provenance"], "created");
     assert_eq!(container["binding"]["handle"], "wA");
 
     // The answer names a record the daemon serves, so a caller acts on the
@@ -12078,12 +12107,11 @@ fn a_tab_creation_runs_its_recipe_in_the_pane_the_tab_opened() {
     daemon.stop();
 }
 
-/// A server's own places are recorded as observed containers by the daemon's
-/// own pass, with their parents, and a place that is not Radar's is never
-/// reloaded from an invented recipe.
+/// A server's own places are never recorded: Radar records only what it created,
+/// so a pass over a server Radar did not create writes nothing and does nothing.
 #[test]
-fn a_servers_own_places_are_adopted_as_observed_containers() {
-    let sandbox = Sandbox::new("topology-adopt");
+fn a_servers_own_places_are_not_recorded_as_containers() {
+    let sandbox = Sandbox::new("topology-foreign");
     let inventory = FleetObservation {
         workspaces: vec![Workspace {
             workspace_id: "wA".into(),
@@ -12116,69 +12144,28 @@ fn a_servers_own_places_are_adopted_as_observed_containers() {
     let mut daemon = sandbox.daemon_with(backend.clone());
     let mut client = Client::dial(daemon.path());
 
-    let mut listed = Value::Null;
-    for _ in 0..100 {
-        listed = client.call("topology.list", json!({}));
-        if listed["result"]["containers"]
-            .as_array()
-            .is_some_and(|containers| containers.len() == 3)
-        {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let containers = listed["result"]["containers"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{listed}"));
-    assert_eq!(containers.len(), 3, "{listed}");
-    let by_kind = |kind: &str| {
-        containers
-            .iter()
-            .find(|container| container["kind"] == kind)
-            .unwrap_or_else(|| panic!("no {kind} container in {listed}"))
-    };
-    for container in containers {
-        assert_eq!(container["provenance"], "observed", "{container}");
-        assert_eq!(container["recipe"], json!(false), "{container}");
-        assert!(
-            container["binding"]["incarnation"].is_object(),
-            "{container}"
-        );
-    }
-    assert_eq!(by_kind("workspace")["parent"], Value::Null);
+    // A reconciliation reads the same live inventory the sweeper does, and it is
+    // the pass that would have adopted these places: it must record none of them.
+    let reconciled = client.call("topology.reconcile", json!({}));
     assert_eq!(
-        by_kind("tab")["parent"],
-        by_kind("workspace")["container_id"]
+        reconciled["result"]["reconciled"]["present"],
+        json!(0),
+        "{reconciled}"
     );
-    assert_eq!(by_kind("pane")["parent"], by_kind("tab")["container_id"]);
+    assert_eq!(
+        reconciled["result"]["reconciled"]["gone"],
+        json!(0),
+        "{reconciled}"
+    );
+    let listed = client.call("topology.list", json!({}));
+    assert_eq!(listed["result"]["containers"], json!([]), "{listed}");
     assert!(
         backend.created_requests.lock().expect("creates").is_empty(),
-        "adoption creates nothing"
+        "a place Radar did not create is never created or closed"
     );
     assert!(
         backend.closed.lock().expect("closes").is_empty(),
-        "adoption closes nothing"
-    );
-
-    // Another pass over the same server records nothing more.
-    std::thread::sleep(Duration::from_millis(2_500));
-    let again = client.call("topology.list", json!({}));
-    assert_eq!(
-        again["result"]["containers"],
-        listed["result"]["containers"]
-    );
-
-    // An observed pane has no recipe, so a reload refuses by saying so.
-    let reload = client.call(
-        "topology.reload",
-        json!({"request": {"container_id": by_kind("pane")["container_id"]}, "requester": "test"}),
-    );
-    assert_eq!(result_record(&reload)["outcome"], "refused", "{reload}");
-    assert!(
-        result_record(&reload)["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("not one Radar created")),
-        "{reload}"
+        "observing a foreign place closes nothing"
     );
     daemon.stop();
 }

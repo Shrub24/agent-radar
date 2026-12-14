@@ -361,27 +361,8 @@ fn verb(operation: crate::app::Operation) -> &'static str {
     match operation {
         Operation::Close => "Close ",
         Operation::Restart => "Restart ",
-        Operation::CreateContainer => "Create in ",
         Operation::ReloadContainer => "Reload ",
         Operation::PresenceStatus => "Set presence for ",
-    }
-}
-
-/// The workspace a container lives in, which is where an addition goes: a new
-/// tab belongs to a workspace whichever row the operator was on.
-fn workspace_of(inventory: &FleetObservation, container: &ContainerRef) -> Option<String> {
-    match container.kind {
-        Kind::Workspace => Some(container.handle.clone()),
-        Kind::Tab => inventory
-            .tabs
-            .iter()
-            .find(|tab| tab.tab_id == container.handle)
-            .map(|tab| tab.workspace_id.clone()),
-        Kind::Pane => inventory
-            .panes
-            .iter()
-            .find(|pane| pane.location.pane_id == container.handle)
-            .map(|pane| pane.location.workspace_id.clone()),
     }
 }
 
@@ -458,9 +439,7 @@ fn subject_plan(
         // A row that holds a lifecycle subject is never the target of a mutation
         // that does not act on an execution, so this is a caller bug, not a
         // default.
-        crate::app::Operation::CreateContainer
-        | crate::app::Operation::ReloadContainer
-        | crate::app::Operation::PresenceStatus => {
+        crate::app::Operation::ReloadContainer | crate::app::Operation::PresenceStatus => {
             return Err(format!("{described} cannot be {operation:?}"));
         }
     };
@@ -540,18 +519,6 @@ fn container_plan(
                 container_id: container.container_id.clone(),
             })
         }
-        Operation::CreateContainer => {
-            let workspace_id = workspace_of(inventory, container)
-                .ok_or_else(|| format!("{described} is gone: nothing was sent"))?;
-            DomainAction::Create {
-                request: CreateRequest::Tab {
-                    workspace_id,
-                    focus: Some(false),
-                },
-                label: None,
-                recipe: None,
-            }
-        }
         _ => return Err("that is not a container control".into()),
     };
     Ok(Plan {
@@ -559,72 +526,82 @@ fn container_plan(
         request_id: request_id.to_string(),
         prompt: described,
         // Only an action that can end work asks. A deletion nothing is running
-        // in, and an addition, lose nothing.
+        // in loses nothing.
         confirms: match operation {
             Operation::Close => !running.is_empty(),
-            Operation::CreateContainer => false,
             _ => true,
         },
         losses,
     })
 }
 
-/// The launch a prepared spec asks for, against the selected container.
-///
-/// The frontend supplies its own shell and `PATH`; the place, the directory and
-/// the created tab all come from the shared inventory, so the launch lands in the
-/// workspace the invoking view showed.
-pub(crate) fn launch_plan(
-    container: Option<&ContainerRef>,
-    spec: &crate::control_plane::public_contracts::ui_session::LaunchSpec,
+/// The workspace a row lies in, read from the live inventory rather than from the
+/// row's own record: a workspace row is its own, and any other row that shows a
+/// pane lies in the workspace that pane is in. A task shows no place of its own.
+pub(crate) fn enclosing_workspace(kind: &RowKind, inventory: &FleetObservation) -> Option<String> {
+    let pane_id = match kind {
+        RowKind::Workspace { workspace_id, .. } => return Some(workspace_id.clone()),
+        RowKind::Agent(agent) => &agent.pane_id,
+        RowKind::Pane(pane) => &pane.pane_id,
+        RowKind::Lifecycle(lifecycle) => lifecycle.pane_id.as_ref()?,
+        RowKind::Task(_) => return None,
+    };
+    inventory
+        .pane(pane_id)
+        .map(|pane| pane.location.workspace_id.clone())
+}
+
+/// Adds a tab to `workspace_id`, which is where an addition goes whichever row the
+/// operator was on. It loses no work, so it asks nothing.
+pub(crate) fn add_tab_plan(
     state: &ObservationState,
+    workspace_id: Option<String>,
+    request_id: &str,
+) -> Result<Plan, String> {
+    current(state)?;
+    let workspace_id = workspace_id.ok_or("no workspace is selected: nothing was sent")?;
+    Ok(Plan {
+        effect: Effect::Domain(Box::new(Command::new(
+            REQUESTER,
+            DomainAction::Create {
+                request: CreateRequest::Tab {
+                    workspace_id: workspace_id.clone(),
+                    focus: Some(false),
+                },
+                label: None,
+                recipe: None,
+            },
+        ))),
+        request_id: request_id.to_string(),
+        prompt: format!("Add a tab in workspace {workspace_id}"),
+        losses: Vec::new(),
+        confirms: false,
+    })
+}
+
+/// The launch a prepared spec asks for, in the workspace the selected row lies in.
+///
+/// The frontend supplies its own shell and `PATH`; the place and the directory come
+/// from the shared inventory, so the launch lands in the workspace the invoking view
+/// showed and starts in that workspace's directory. Radar records the pane the
+/// launch opens and the recipe it runs there.
+pub(crate) fn launch_plan(
+    state: &ObservationState,
+    workspace_id: Option<String>,
+    spec: &crate::control_plane::public_contracts::ui_session::LaunchSpec,
     request_id: &str,
 ) -> Result<Plan, String> {
     let inventory = current(state)?;
-    let container = container.ok_or("select a workspace or pane to launch into")?;
-    let recorded = inventory
-        .containers
+    let workspace_id = workspace_id.ok_or("no workspace is selected: nothing was sent")?;
+    let workspace = inventory
+        .workspaces
         .iter()
-        .find(|item| item.container_id == container.container_id && item.removed_at.is_none())
-        .ok_or("the selected container is no longer current")?;
-    let binding = recorded
-        .binding
-        .as_ref()
-        .filter(|binding| binding.handle == container.handle && recorded.unresolved.is_none())
-        .ok_or("the selected container is unresolved")?;
-    let (workspace_id, directory) = match recorded.kind {
-        Kind::Workspace => (
-            binding.handle.clone(),
-            inventory
-                .workspaces
-                .iter()
-                .find(|workspace| workspace.workspace_id == binding.handle)
-                .and_then(|workspace| workspace.session_path.clone()),
-        ),
-        Kind::Pane => {
-            let pane = inventory
-                .panes
-                .iter()
-                .find(|pane| pane.location.pane_id == binding.handle)
-                .ok_or("the selected pane is not in the current inventory")?;
-            (
-                pane.location.workspace_id.clone(),
-                pane.current_path.clone(),
-            )
-        }
-        Kind::Tab => return Err("select a workspace or pane to launch an agent".into()),
-    };
-    // A tab names no directory of its own, so the launch starts in its
-    // workspace's, which is the project the reader selected.
-    let directory = directory
-        .or_else(|| {
-            inventory
-                .workspaces
-                .iter()
-                .find(|workspace| workspace.workspace_id == workspace_id)
-                .and_then(|workspace| workspace.session_path.clone())
-        })
-        .ok_or("the selected place has no current directory: nothing was sent")?;
+        .find(|workspace| workspace.workspace_id == workspace_id)
+        .ok_or("the selected workspace is not in the current inventory")?;
+    let directory = workspace
+        .session_path
+        .clone()
+        .ok_or("the selected workspace has no current directory: nothing was sent")?;
     if spec.shell.trim().is_empty() {
         return Err("SHELL is unset; set it to fish, bash, or zsh".into());
     }
@@ -715,7 +692,6 @@ pub(crate) fn containment_refusal(
 pub(crate) fn container_name(inventory: &FleetObservation, container: &ContainerRef) -> String {
     let kind = match container.kind {
         Kind::Workspace => "workspace",
-        Kind::Tab => "tab",
         Kind::Pane => "pane",
     };
     let place = match container.kind {
@@ -724,11 +700,6 @@ pub(crate) fn container_name(inventory: &FleetObservation, container: &Container
             .iter()
             .find(|workspace| workspace.workspace_id == container.handle)
             .and_then(|workspace| workspace.label.clone()),
-        Kind::Tab => inventory
-            .tabs
-            .iter()
-            .find(|tab| tab.tab_id == container.handle)
-            .and_then(|tab| tab.label.clone()),
         Kind::Pane => inventory
             .pane(&container.handle)
             .and_then(|pane| pane.display_name().map(str::to_string)),
@@ -873,6 +844,7 @@ fn pane_losses(pane: &PaneRow) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control_plane::command::Action;
 
     /// The daemon sees a plain guarded close: the operator's confirmation, not a
     /// flag on the request, is what authorises ending the agents inside.
@@ -886,7 +858,6 @@ mod tests {
         let container = ContainerRef {
             container_id: "c1".into(),
             kind: Kind::Workspace,
-            provenance: crate::control_plane::containers::Provenance::Created,
             handle: "wA".into(),
             recipe: false,
             unresolved: None,
@@ -1035,47 +1006,47 @@ mod tests {
         assert_eq!(refusal, "restart is only for a managed worker");
     }
 
-    fn container(kind: Kind, handle: &str) -> crate::tree::ContainerRef {
-        crate::tree::ContainerRef {
-            container_id: "c1".into(),
-            kind,
-            provenance: crate::control_plane::containers::Provenance::Created,
-            handle: handle.into(),
-            recipe: false,
-            unresolved: None,
+    /// The rows the tree shows for a state, in tree order.
+    fn rows_of(state: &ObservationState) -> Vec<RowKind> {
+        fn walk(nodes: &[crate::tree::TreeNode], out: &mut Vec<RowKind>) {
+            for node in nodes {
+                out.push(node.row.kind.clone());
+                walk(&node.children, out);
+            }
         }
+        let mut out = Vec::new();
+        walk(&crate::tree::FleetTree::build(state).roots, &mut out);
+        out
     }
 
-    /// Adding is a tab in the row's workspace and asks nothing: it loses no work,
-    /// and a pane row is no reason to split instead.
-    #[test]
-    fn adding_from_any_row_is_an_unquestioned_tab_in_its_workspace() {
-        use crate::app::Operation;
+    /// The rows of one place: its workspace row, and the pane or agent row on it.
+    fn rows_in(state: &ObservationState, workspace: &str, pane: &str) -> Vec<RowKind> {
+        rows_of(state)
+            .into_iter()
+            .filter(|kind| match kind {
+                RowKind::Workspace { workspace_id, .. } => workspace_id == workspace,
+                RowKind::Agent(agent) => agent.pane_id == pane,
+                RowKind::Pane(row) => row.pane_id == pane,
+                _ => false,
+            })
+            .collect()
+    }
 
+    /// Adding a tab goes to the workspace the selected row lies in, whichever row the
+    /// operator was on. It loses no work, so it asks nothing and never splits a pane.
+    #[test]
+    fn adding_a_tab_from_any_row_targets_the_rows_workspace() {
         let mut state = ObservationState::new();
-        let fleet = crate::model::testing::fleet();
-        let pane = fleet.panes[0].location.clone();
-        state.apply_success(fleet);
-        for container in [
-            container(Kind::Workspace, &pane.workspace_id),
-            container(Kind::Tab, &pane.tab_id),
-            container(Kind::Pane, &pane.pane_id),
-        ] {
-            let selected = Selected::Pane {
-                pane_id: pane.pane_id.clone(),
-                tab: None,
-                losses: Vec::new(),
-            };
-            let add = plan(
-                Operation::CreateContainer,
-                selected,
-                &state,
-                Some(&container),
-                "r1",
-            )
-            .expect("an addition is freezable");
-            assert!(!add.confirms, "{:?} asks nothing", container.kind);
-            assert!(add.losses.iter().all(|loss| !loss.contains("new")));
+        state.apply_success(crate::model::testing::fleet());
+        let rows = rows_in(&state, "wB", "wB:p1");
+        assert!(
+            rows.len() >= 2,
+            "the workspace and its pane are both rows: {rows:?}"
+        );
+        for kind in &rows {
+            let workspace = enclosing_workspace(kind, state.inventory().expect("an inventory"));
+            let add = add_tab_plan(&state, workspace, "r1").expect("an addition is freezable");
+            assert!(!add.confirms, "{kind:?} asks nothing");
             let Effect::Domain(command) = &add.effect else {
                 panic!("an addition is a domain request");
             };
@@ -1083,13 +1054,111 @@ mod tests {
             assert_eq!(
                 request.params.pointer("/request/kind"),
                 Some(&serde_json::json!("tab")),
-                "{:?} adds a tab, never a split",
-                container.kind
+                "{kind:?} adds a tab, never a split"
             );
             assert_eq!(
                 request.params.pointer("/request/workspace_id"),
-                Some(&serde_json::json!(pane.workspace_id))
+                Some(&serde_json::json!("wB")),
+                "{kind:?} adds to the workspace it lies in"
             );
         }
+    }
+
+    /// A launch starts in the directory of the workspace the row lies in, read from
+    /// the live inventory, so the same launch from any row in `wB` lands there.
+    #[test]
+    fn a_launch_from_any_row_starts_in_its_workspace_directory() {
+        let mut state = ObservationState::new();
+        let mut fleet = crate::model::testing::fleet();
+        fleet.workspaces[1].session_path = Some("/srv/b".into());
+        state.apply_success(fleet);
+        // The shell is resolved on a PATH of its own: only its name and that it is
+        // executable are checked, so an empty executable named `bash` will do.
+        let shells = std::env::temp_dir().join(format!("radar-shell-{}", std::process::id()));
+        std::fs::create_dir_all(&shells).expect("a shell directory");
+        let bash = shells.join("bash");
+        std::fs::write(&bash, "").expect("a shell");
+        std::fs::set_permissions(&bash, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("an executable shell");
+        let spec = crate::control_plane::public_contracts::ui_session::LaunchSpec {
+            command: vec!["pi".into()],
+            shell: "bash".into(),
+            path: Some(shells.to_string_lossy().into_owned()),
+        };
+        let rows = rows_in(&state, "wB", "wB:p1");
+        assert!(rows.len() >= 2, "{rows:?}");
+        for kind in &rows {
+            let workspace = state
+                .inventory()
+                .and_then(|inventory| enclosing_workspace(kind, inventory));
+            let launch =
+                launch_plan(&state, workspace, &spec, "r1").expect("a launch is freezable");
+            let Effect::Domain(command) = &launch.effect else {
+                panic!("a launch is a domain request");
+            };
+            let Action::Create {
+                request, recipe, ..
+            } = &command.action
+            else {
+                panic!("a launch creates a tab");
+            };
+            assert_eq!(
+                request,
+                &CreateRequest::Tab {
+                    workspace_id: "wB".into(),
+                    focus: Some(false),
+                },
+                "{kind:?} launches into its workspace"
+            );
+            let Some(crate::control_plane::containers::Recipe::Managed { command, .. }) = recipe
+            else {
+                panic!("a launch carries its recipe");
+            };
+            assert_eq!(command.cwd.as_deref(), Some("/srv/b"));
+        }
+        let _ = std::fs::remove_dir_all(&shells);
+    }
+
+    /// `R` runs a launched pane slot's recipe again; a slot Radar holds no recipe
+    /// for refuses before anything is sent.
+    #[test]
+    fn reloading_a_launched_pane_slot_runs_its_recipe_and_one_without_refuses() {
+        let mut state = ObservationState::new();
+        state.apply_success(crate::model::testing::fleet());
+        let slot = |recipe| ContainerRef {
+            container_id: "c1".into(),
+            kind: crate::control_plane::containers::Kind::Pane,
+            handle: "wB:p1".into(),
+            recipe,
+            unresolved: None,
+        };
+        let pane = rows_in(&state, "wB", "wB:p1")
+            .into_iter()
+            .next()
+            .expect("a row in the place");
+        let reload = plan(
+            crate::app::Operation::ReloadContainer,
+            selection(&pane, None),
+            &state,
+            Some(&slot(true)),
+            "r1",
+        )
+        .expect("a launched pane slot reloads");
+        let Effect::Domain(command) = &reload.effect else {
+            panic!("a reload is a domain request");
+        };
+        assert!(
+            matches!(&command.action, Action::Reload(request) if request.container_id == "c1"),
+            "{command:?}"
+        );
+        let refused = plan(
+            crate::app::Operation::ReloadContainer,
+            selection(&pane, None),
+            &state,
+            Some(&slot(false)),
+            "r2",
+        )
+        .expect_err("a slot with no recipe refuses");
+        assert!(refused.contains("records no recipe"), "{refused}");
     }
 }

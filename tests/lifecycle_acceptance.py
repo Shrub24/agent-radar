@@ -180,12 +180,11 @@ class Acceptance:
         return eventually(created, f"admission in {pane} recorded no execution")
 
     def branch_tab(self, count):
-        """A recorded tab holding `count` POSIX shells, as (window, panes, container)."""
+        """A tab holding `count` POSIX shells, as (window, panes, pane slot)."""
         before = set(self.tmux("list-windows", "-a", "-F", "#{window_id}").split())
-        workspace = next(item for item in self.call("topology.list", {})["containers"]
-                         if item["kind"] == "workspace")
+        session = self.tmux("display-message", "-p", "-t", "accept", "#{session_id}").strip()
         made = self.call("topology.create", {"request": {
-            "kind": "tab", "workspace_id": workspace["binding"]["handle"], "focus": False}})
+            "kind": "tab", "workspace_id": f"tmux:{self.server}:{session}", "focus": False}})
         assert made["request"]["outcome"] == "completed", made
         window = eventually(
             lambda: next(iter(set(self.tmux("list-windows", "-a", "-F", "#{window_id}").split())
@@ -200,20 +199,20 @@ class Acceptance:
             self.tmux("send-keys", "-t", pane, "exec bash --norc --noprofile -i", "Enter")
             eventually(lambda: "bash-" in self.tmux("capture-pane", "-p", "-t", pane),
                        f"shell in {pane} did not start")
-        tab = f"tmux:{self.server}:{window}"
-        container = next(item for item in self.call("topology.list", {})["containers"]
-                         if item["kind"] == "tab" and (item.get("binding") or {}).get("handle") == tab)
-        return window, panes, container
+        return window, panes, made["container"]
 
-    def delete_tab(self, window, panes, container):
+    def delete_tab(self, window, panes):
         tab = f"tmux:{self.server}:{window}"
         members = [{"pane_id": f"tmux:{self.server}:{pane}", "occupant": None}
                    for pane in sorted(panes)]
-        result = self.call("topology.delete", {"request": {
-            "container_id": container["container_id"],
-            "frozen": {"target": {"tab": tab},
-                       "identity": {"tab": {"tab_id": tab, "members": members}}}}})
+        result = self.call("mux.close", {"request": {
+            "target": {"tab": tab},
+            "identity": {"tab": {"tab_id": tab, "members": members}}}, "requester": "acceptance"})
         assert result["request"]["outcome"] == "completed", result
+
+    def pane_slot_retired(self, container):
+        return any(item["container_id"] == container["container_id"] and item.get("removed_at")
+                   for item in self.call("topology.list", {})["containers"])
 
     def completion(self, registration):
         for event in self.events():
@@ -379,18 +378,24 @@ def main():
         assert switched["report"]["claim_id"] != launched["report"]["claim_id"], switched
         print("lifecycle acceptance: session switch on a configured L launch passed", flush=True)
 
+        # The pane slot Radar creates is the container that closes with its execution.
+        made = accept.call("topology.create", {"request": {
+            "kind": "pane_split", "pane_id": f"tmux:{accept.server}:{first}",
+            "direction": "right", "focus": False}})
+        assert made["request"]["outcome"] == "completed", made
+        container = made["container"]
+        pane = container["binding"]["handle"]
+        second = pane.rsplit(":", 1)[1]
+        accept.tmux("send-keys", "-t", second, "exec bash --norc --noprofile -i", "Enter")
+        eventually(lambda: "bash-" in accept.tmux("capture-pane", "-p", "-t", second),
+                   f"shell in {second} did not start")
         created = accept.run_agent(second, ["sleep", "300"])
         registration = created["registration_id"]
-        placement = created["facts"]["placement"]
-        pane = placement["location"]["pane"]
         unit = f"radar-{registration.replace('-', '')}-main.scope"
         eventually(
             lambda: subprocess.run(["systemctl", "--user", "is-active", unit],
                                    capture_output=True).returncode == 0,
             "admitted program never entered a real scope")
-        containers = accept.call("topology.list", {})["containers"]
-        container = next(item for item in containers
-                         if (item.get("binding") or {}).get("handle") == pane)
         result = accept.call("topology.delete", {"request": {
             "container_id": container["container_id"],
             "frozen": {"target": {"pane": pane},
@@ -411,13 +416,15 @@ def main():
             eventually(lambda: subprocess.run(["systemctl", "--user", "is-active", unit],
                                               capture_output=True).returncode == 0,
                        "branch execution never entered a real scope")
-        accept.delete_tab(window, panes, container)
+        accept.delete_tab(window, panes)
         for unit in units:
             eventually(lambda: subprocess.run(["systemctl", "--user", "is-active", unit],
                                               capture_output=True).returncode != 0,
                        "branch close left an execution scope active")
         eventually(lambda: window not in accept.tmux("list-windows", "-a", "-F", "#{window_id}").split(),
                    "branch close did not remove its tab")
+        eventually(lambda: accept.pane_slot_retired(container),
+                   "branch close left its pane slot recorded")
         print("lifecycle acceptance: multi-agent branch close passed")
 
         # Three agents that ignore TERM share one shutdown window: the branch costs
@@ -432,7 +439,7 @@ def main():
                                               capture_output=True).returncode == 0,
                        "stubborn execution never entered a real scope")
         started = time.monotonic()
-        closer = threading.Thread(target=accept.delete_tab, args=(window, panes, container))
+        closer = threading.Thread(target=accept.delete_tab, args=(window, panes))
         closer.start()
         # While the stubborn agents hold the close open, the observation names the
         # branch as closing; afterwards it names nothing.
@@ -473,7 +480,7 @@ def main():
                               capture_output=True).returncode != 0, "pane close left the scope active"
         remaining = accept.tmux("list-panes", "-a", "-F", "#{pane_id}").split()
         assert panes[0] not in remaining and panes[1] in remaining, remaining
-        accept.delete_tab(window, panes[1:], container)
+        accept.delete_tab(window, panes[1:])
         print("lifecycle acceptance: admitted pane close passed")
 
         # A pane moved out of a tab by tmux is no longer inside it: closing the tab
@@ -485,7 +492,7 @@ def main():
                                           capture_output=True).returncode == 0,
                    "moved execution never entered a real scope")
         accept.tmux("join-pane", "-d", "-s", panes[1], "-t", first)
-        accept.delete_tab(window, panes[:1], container)
+        accept.delete_tab(window, panes[:1])
         eventually(lambda: window not in accept.tmux("list-windows", "-a", "-F", "#{window_id}").split(),
                    "closing the tab did not remove it")
         assert subprocess.run(["systemctl", "--user", "is-active", unit],

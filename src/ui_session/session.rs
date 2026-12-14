@@ -487,9 +487,11 @@ impl Session {
                     self.project();
                     return Ok(None);
                 };
-                let container = super::targets::selected_container(&node.row.kind).cloned();
+                let workspace = state.inventory().and_then(|inventory| {
+                    super::targets::enclosing_workspace(&node.row.kind, inventory)
+                });
                 let request_id = crate::control_plane::random_uuid();
-                match super::targets::launch_plan(container.as_ref(), &spec, state, &request_id) {
+                match super::targets::launch_plan(state, workspace, &spec, &request_id) {
                     Ok(plan) => self
                         .gate
                         .enqueue(plan, dto::SharedCommand::LaunchConfigured),
@@ -552,22 +554,31 @@ impl Session {
             self.project();
             return Ok(None);
         }
-        let operation = match command {
-            dto::SharedCommand::Close => crate::app::Operation::Close,
-            dto::SharedCommand::Restart => crate::app::Operation::Restart,
-            dto::SharedCommand::CreateContainer => crate::app::Operation::CreateContainer,
-            dto::SharedCommand::ReloadContainer => crate::app::Operation::ReloadContainer,
-            _ => return Ok(None),
-        };
         let kind = &node.row.kind;
-        let container = super::targets::selected_container(kind).cloned();
-        let frozen = super::targets::plan(
-            operation,
-            super::targets::selection(kind, super::targets::represents_tab(kind)),
-            state,
-            container.as_ref(),
-            &crate::control_plane::random_uuid(),
-        );
+        let request_id = crate::control_plane::random_uuid();
+        // An addition goes to the workspace the row lies in, read from the live
+        // inventory; every other command acts on the row's own container or pane.
+        let frozen = if command == dto::SharedCommand::CreateContainer {
+            let workspace = state
+                .inventory()
+                .and_then(|inventory| super::targets::enclosing_workspace(kind, inventory));
+            super::targets::add_tab_plan(state, workspace, &request_id)
+        } else {
+            let operation = match command {
+                dto::SharedCommand::Close => crate::app::Operation::Close,
+                dto::SharedCommand::Restart => crate::app::Operation::Restart,
+                dto::SharedCommand::ReloadContainer => crate::app::Operation::ReloadContainer,
+                _ => return Ok(None),
+            };
+            let container = super::targets::selected_container(kind).cloned();
+            super::targets::plan(
+                operation,
+                super::targets::selection(kind, super::targets::represents_tab(kind)),
+                state,
+                container.as_ref(),
+                &request_id,
+            )
+        };
         match frozen {
             // Nothing to ask: the command goes ahead and is still one frozen effect.
             Ok(plan) if !plan.confirms => {

@@ -39,7 +39,6 @@ pub(super) fn spawn_sweeper(
         .spawn(move || {
             // What the last topology pass saw, so an unchanged server costs one
             // read and no record.
-            let mut seen: Option<String> = None;
             // Where the last pane-evidence pass stopped, so every recorded launch
             // is observed in turn rather than only the first page.
             let mut pane_cursor: Option<String> = None;
@@ -69,7 +68,7 @@ pub(super) fn spawn_sweeper(
                     Err(error) => tracing::error!(%error, "launch recovery sweep failed"),
                 }
                 // One inventory read serves both the pane evidence a bound launch
-                // needs and the adoption pass, so a pass costs one listing.
+                // needs and the topology reconciliation, so a pass costs one listing.
                 let observation = observed_inventory(&core);
                 let serving = {
                     let core = locked(&core);
@@ -98,15 +97,14 @@ pub(super) fn spawn_sweeper(
                     tracing::error!(%error, "launch pane observation failed");
                 }
 
-                if let Err(error) = adopt_topology(
+                if let Err(error) = reconcile_topology(
                     &core,
                     &registry,
                     &verification,
                     observation,
-                    &mut seen,
                     &mut reconcile_after,
                 ) {
-                    tracing::error!(%error, "topology adoption failed");
+                    tracing::error!(%error, "topology reconciliation failed");
                 }
                 // A slice stop ends everything inside it, so this only ever stops a
                 // group that holds nothing, and it is what clears slices whose exit
@@ -349,19 +347,17 @@ pub(super) fn observe_launch_panes(
     Ok(ended)
 }
 
-/// Records the places of this daemon's own server as observed containers, and
-/// reports the ones that have gone, when the server's places have changed since
-/// the last pass.
+/// Re-observes the containers Radar records against this daemon's own server, one
+/// bounded page per pass, and retires those whose server was replaced.
 ///
-/// Adoption is scoped to the one server the daemon serves, runs under a verified
-/// serving incarnation, and dispatches nothing. A failed read leaves `seen`
-/// as it was, so the next pass looks again.
-pub(super) fn adopt_topology(
+/// Reconciliation is scoped to the one server the daemon serves, runs under a
+/// verified serving incarnation, and dispatches nothing. Places Radar did not
+/// create are not recorded, so the live inventory is their only source.
+pub(super) fn reconcile_topology(
     core: &Arc<Mutex<Core>>,
     registry: &Arc<Registry>,
     verification: &Arc<VerificationBudget>,
     observation: Option<FleetObservation>,
-    seen: &mut Option<String>,
     reconcile_after: &mut Option<String>,
 ) -> Result<(), String> {
     let (backend, verifier, stopping) = {
@@ -375,8 +371,9 @@ pub(super) fn adopt_topology(
     let Some(backend) = backend else {
         return Ok(());
     };
-    // A creation records the container it made after the place exists. Adopting
-    // in between would record the same place twice, so the pass waits for it.
+    // A creation records the container it made after the place exists. Reconciling
+    // against an inventory read before that would observe the new place missing,
+    // so the pass waits for it.
     if locked(core)
         .store
         .unfinished()?
@@ -389,27 +386,9 @@ pub(super) fn adopt_topology(
         return Ok(());
     };
     let incarnation = serving_identity(&backend, &verifier, &stopping, verification);
-    let inventory = containers::Inventory::from_observation(
-        &observation,
-        &backend.identity(),
-        incarnation.clone(),
-    );
-    let signature = format!(
-        "{:?}|{:?}|{:?}|{:?}",
-        inventory.incarnation, inventory.workspaces, inventory.tabs, inventory.panes
-    );
+    let inventory =
+        containers::Inventory::from_observation(&observation, &backend.identity(), incarnation);
     let at = store::format_millis(unix_millis());
-    // Adoption is one-time per place, so an unchanged server costs no record.
-    if seen.as_deref() != Some(signature.as_str()) {
-        containers::adopt(
-            registry,
-            &observation,
-            &backend.identity(),
-            incarnation.as_ref(),
-            &at,
-        )?;
-        *seen = Some(signature);
-    }
     // Observation is not one-time: a recorded container is re-observed whether or
     // not the server changed, one bounded page per pass, resuming where the last
     // pass stopped so every container is reached in turn.

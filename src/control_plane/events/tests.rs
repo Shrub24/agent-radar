@@ -730,7 +730,7 @@ fn replay_restores_a_container_without_rewriting_it() {
             created: &crate::runtime::CreatedLocation {
                 workspace_id: Some("wA".into()),
                 tab_id: Some("wA:t2".into()),
-                pane_id: None,
+                pane_id: Some("wA:p2".into()),
             },
             backend: &backend,
             incarnation: Some(crate::model::ProcessIdentity {

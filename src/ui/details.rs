@@ -601,16 +601,16 @@ pub(super) fn detail_page_lines(
     page_lines
 }
 
-/// What Radar records about the container a row shows: its own identity, whether
-/// it made the place, and the handle it is bound to.
+/// What Radar records about the container a row shows: its own identity and the
+/// handle it is bound to. A place Radar recorded is one it created; a row without
+/// a container is a place this daemon records nothing for.
 ///
-/// An unfenced or unresolved binding is stated as it is: the handle is evidence,
-/// and a row without a container is a place this daemon records nothing for.
+/// An unresolved binding is stated as it is: the handle is evidence.
 pub(super) fn container_fields(
     container: Option<&crate::tree::ContainerRef>,
     page: &mut PageLines,
 ) {
-    use crate::control_plane::containers::{Kind, Provenance};
+    use crate::control_plane::containers::Kind;
     let Some(container) = container else {
         return;
     };
@@ -622,17 +622,9 @@ pub(super) fn container_fields(
             container.handle,
             match container.kind {
                 Kind::Workspace => "workspace",
-                Kind::Tab => "tab",
                 Kind::Pane => "pane",
             }
         ),
-    ));
-    page.push(field(
-        "owner",
-        match container.provenance {
-            Provenance::Created => "created by radar".to_string(),
-            Provenance::Observed => "observed — not created by radar".to_string(),
-        },
     ));
     if container.recipe {
         page.push(field("recipe", "held".to_string()));
@@ -2295,4 +2287,45 @@ pub(super) fn sanitize(text: &str) -> String {
         }
     }
     cleaned
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pane slot that holds a recipe says so on its page, which is what tells an
+    /// operator `R` can run it again; a slot without one says nothing of the kind.
+    #[test]
+    fn a_pane_slot_page_names_its_held_recipe() {
+        let page = |recipe| {
+            let container = crate::tree::ContainerRef {
+                container_id: "c1".into(),
+                kind: crate::control_plane::containers::Kind::Pane,
+                handle: "wB:p1".into(),
+                recipe,
+                unresolved: None,
+            };
+            let mut page = PageLines {
+                lines: Vec::new(),
+                markers: Vec::new(),
+                process_rows: Vec::new(),
+            };
+            container_fields(Some(&container), &mut page);
+            page.lines
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            page(true).contains(&"recipe: held".to_string()),
+            "{:?}",
+            page(true)
+        );
+        assert!(!page(false).iter().any(|line| line.starts_with("recipe")));
+    }
 }

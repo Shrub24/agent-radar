@@ -1051,7 +1051,6 @@
       "description": "What a container is in the hierarchy.",
       "enum": [
         "workspace",
-        "tab",
         "pane"
       ],
       "type": "string"
@@ -1847,21 +1846,6 @@
         }
       ]
     },
-    "Provenance": {
-      "description": "Who made the container.",
-      "oneOf": [
-        {
-          "const": "created",
-          "description": "This daemon created it, so its recipe and its reload are ours.",
-          "type": "string"
-        },
-        {
-          "const": "observed",
-          "description": "Only observed in the backend. Never recorded as ours, never reloaded\nfrom an invented recipe.",
-          "type": "string"
-        }
-      ]
-    },
     "PublicChannelFacts": {
       "additionalProperties": false,
       "description": "A channel read for a reader that is not its writer: the same identity,\nfreshness and report facts as [`PublicChannel`], with the fencing handle\ndropped because it is a credential rather than a fact.",
@@ -1943,9 +1927,6 @@
             "null"
           ]
         },
-        "provenance": {
-          "$ref": "#/$defs/Provenance"
-        },
         "recipe": {
           "description": "Whether a recipe is held for this container's pane, so a caller knows the\nslot can be reloaded without reading private storage.",
           "type": "boolean"
@@ -1970,7 +1951,6 @@
         "label",
         "created_by",
         "recipe",
-        "provenance",
         "binding",
         "created_at",
         "observed_at",

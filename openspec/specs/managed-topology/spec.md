@@ -1,13 +1,13 @@
 # managed-topology Specification
 
 ## Purpose
-Defines workspaces, tabs and panes as durable containers Radar records: their identity, the backend binding that locates them, whether Radar created or only observed them, and the recipes that let a created container be reloaded.
+Defines the workspaces and pane slots Radar records as durable containers: their identity, the backend binding that locates them, and the recipes that let a created pane slot be reloaded. Places Radar did not create are not recorded; the live inventory is their only source.
 
 ## Requirements
 
 ### Requirement: Containers are durable logical subjects
 
-The daemon SHALL record every container it creates as a durable logical subject with its own identity, its kind (workspace, tab or pane slot), its parent link, a label and its provenance. A container record SHALL outlive the backend handle it was created at and SHALL survive daemon restart. Container identity SHALL NOT be derived from a backend handle, a session name or a pane index.
+The daemon SHALL record every container it creates as a durable logical subject with its own identity, its kind (workspace or pane slot), its parent link and a label. Tabs are never containers: a tab is the window a pane slot opens in, drawn from the live inventory. A container record SHALL outlive the backend handle it was created at and SHALL survive daemon restart. Container identity SHALL NOT be derived from a backend handle, a session name or a pane index.
 
 #### Scenario: Restart preserves identity
 
@@ -21,55 +21,50 @@ The daemon SHALL record every container it creates as a durable logical subject 
 
 ### Requirement: A container's binding is evidence, not identity
 
-A container SHALL carry its backend binding separately from its identity: the backend, the serving instance, and the raw handle. The daemon SHALL verify the binding against fresh evidence before any effect. Missing, replaced or ambiguous bindings SHALL leave the container visible and unresolved rather than dispatch an effect. A handle that reappears under a different serving instance SHALL NOT be treated as the recorded container.
+A container SHALL carry its backend binding separately from its identity: the backend, the serving instance, and the raw handle. The daemon SHALL verify the binding against fresh evidence before any effect. An unverifiable binding SHALL leave the container visible and unresolved rather than dispatch an effect. A handle that reappears under a different serving instance SHALL NOT be treated as the recorded container.
 
 #### Scenario: The serving instance was replaced
 
-- **WHEN** a container's handle now exists under a different serving instance than the one recorded
-- **THEN** the container is shown with an unresolved binding and no deletion or reload is dispatched for it
+- **WHEN** a verified serving instance of the backend differs from the one a container was recorded under
+- **THEN** the container is retired: its record is marked removed, it is never matched by handle again, and no deletion or reload is dispatched for it
 
 #### Scenario: The binding cannot be established
 
 - **WHEN** a backend answers neither the container's handle nor its serving instance
 - **THEN** the container remains recorded and visible, and no effect is dispatched on a guess
 
-### Requirement: Provenance distinguishes created containers from observed ones
+### Requirement: Radar records only the places it created
 
-Radar SHALL record a container as its own only when it created it. A container Radar only observed SHALL be recorded automatically with provenance `observed`, scoped to the one server the daemon serves and under a verified serving incarnation, SHALL keep the existing close safeguards, and SHALL NOT be recorded as owned or reloaded from an invented recipe. A place already recorded SHALL NOT be recorded again, so an unchanged server appends nothing.
+Radar SHALL record a workspace or pane slot only when its own creation made it. Radar SHALL NOT record a place it only observes, and reconciliation SHALL NOT adopt one. "Created by Radar" means that the place has a container record. A place Radar did not create SHALL keep the existing close safeguards through the pane or target fenced close path, and SHALL NOT be reloaded from an invented recipe.
 
 #### Scenario: An externally created session appears
 
 - **WHEN** a session exists in the server that Radar did not create
-- **THEN** it is recorded as an observed workspace container with its own identity and its windows and panes beneath it, and closing it follows the existing confirmed safeguards
+- **THEN** no container record is written for it or for its windows and panes, and the tree shows it from the live inventory alone
 
-#### Scenario: Reload of an unmanaged container
+#### Scenario: Reload of a place Radar did not create
 
-- **WHEN** an operator asks to reload an observed container
-- **THEN** the request refuses without a recipe
+- **WHEN** an operator asks to reload a pane with no container record
+- **THEN** the request is not offered, because it has no recipe
 
-#### Scenario: Unverified serving incarnation
+#### Scenario: Closing a place Radar did not create
 
-- **WHEN** the daemon cannot verify the process serving the server
-- **THEN** no container is adopted until it can
-
-#### Scenario: Unchanged server
-
-- **WHEN** a pass sees the same places under the same incarnation
-- **THEN** no container is recorded
+- **WHEN** an operator closes a pane Radar did not create
+- **THEN** the close goes through the pane fenced close path with its confirmation, and no container record is needed
 
 ### Requirement: Creation names its container
 
-The daemon SHALL create a workspace, tab or pane container only from an explicit request. A container that has a parent SHALL name it, and a workspace is a root that names none. A request missing a parent it needs SHALL refuse without an effect.
-
-#### Scenario: A request with no parent
-
-- **WHEN** a creation of a container that has a parent names no parent container
-- **THEN** it refuses and creates nothing
+The daemon SHALL create a workspace or pane slot container only from an explicit request. A pane slot SHALL record its parent workspace when that workspace is a container Radar records; a workspace is a root that names none. A parent that is not recorded SHALL stay absent rather than be guessed.
 
 #### Scenario: A workspace is a root
 
-- **WHEN** a workspace is created with no parent
+- **WHEN** a workspace is created
 - **THEN** its record carries no parent and nothing is refused
+
+#### Scenario: A pane slot under an unrecorded workspace
+
+- **WHEN** a pane slot is created in a workspace Radar did not create
+- **THEN** the pane slot is recorded with no parent
 
 ### Requirement: A creation that runs a command carries a recipe
 
@@ -82,7 +77,7 @@ A creation that runs a command SHALL carry a recipe of label, working directory,
 
 ### Requirement: A creation is recorded before it is reported
 
-The daemon SHALL record the container and its verified binding before reporting a creation. A creation whose effect could not be confirmed SHALL remain unresolved rather than reported as created or retried under a new request ID. An agent container SHALL bind its child through the existing spawn contract and record the pane slot the launch was dispatched into.
+The daemon SHALL record the container and its verified binding before reporting a creation. A creation whose effect could not be confirmed SHALL remain unresolved rather than reported as created or retried under a new request ID. A configured launch or a tab addition opens a window and records the pane slot it created, and nothing else of that window.
 
 #### Scenario: A created workspace is owned
 
@@ -94,10 +89,10 @@ The daemon SHALL record the container and its verified binding before reporting 
 - **WHEN** creation may have been dispatched but no location was confirmed
 - **THEN** the result reports an unresolved creation, no container is recorded as created, and a retry needs a new request
 
-#### Scenario: An agent container binds its child
+#### Scenario: A configured launch records its pane slot
 
-- **WHEN** an agent container is created
-- **THEN** the child binds through the existing spawn contract to its exact registered identity, and the container records the pane slot the launch was dispatched into
+- **WHEN** a configured launch creates a window
+- **THEN** the pane slot the window opened is recorded as a pane container holding the recipe, and no container is recorded for the window
 
 ### Requirement: Recipe values are private launch data
 
@@ -150,11 +145,6 @@ Reloading a pane container SHALL re-run its recorded recipe in the same pane slo
 - **WHEN** a reload is requested for a pane whose command is still running, or whose exit the backend cannot establish
 - **THEN** it refuses without replacing anything in that pane, and says to stop it first
 
-#### Scenario: A container Radar did not create
-
-- **WHEN** a reload targets a container recorded as observed rather than created
-- **THEN** it refuses, because Radar holds no recipe for a place it did not make
-
 #### Scenario: No recipe
 
 - **WHEN** a reload is requested for a container with no recorded recipe
@@ -162,17 +152,31 @@ Reloading a pane container SHALL re-run its recorded recipe in the same pane slo
 
 ### Requirement: Reconciliation reports drift instead of guessing
 
-Container reads SHALL carry per-source freshness, and reconciliation SHALL report observed drift — a missing container, a foreign occupant, a changed handle, a replaced serving instance — as source-labelled facts. Reconciliation SHALL NOT rewrite a container's identity, adopt a foreign handle, delete a record or dispatch an effect, and its reads SHALL remain bounded and paginated.
-
-#### Scenario: A container disappeared
-
-- **WHEN** a recorded container's handle is reported by no backend
-- **THEN** the read reports it as missing with the time it was last observed, and its record is kept
+Container reads SHALL carry per-source freshness, and reconciliation SHALL report observed drift as source-labelled facts. Reconciliation SHALL NOT rewrite a container's identity, adopt a foreign handle or dispatch an effect, and its reads SHALL remain bounded and paginated. A place whose serving instance cannot be verified is unavailable and is kept.
 
 #### Scenario: Reconciling dispatches nothing
 
 - **WHEN** a reconciliation finds drift
 - **THEN** it records the observation and dispatches no close, reload or creation
+
+#### Scenario: A serving instance that cannot be verified
+
+- **WHEN** the serving instance of a snapshot cannot be verified
+- **THEN** the container stays recorded and is reported unavailable, and nothing is concluded from it
+
+### Requirement: A verifiably gone place is retired
+
+A place is verifiably gone when its serving instance was replaced, or when a verified inventory under the serving instance it was recorded under no longer reports its handle: tmux never reuses a pane, window or session id within one server. A retired record SHALL be marked removed, SHALL never be observed again, and SHALL never be matched by its handle.
+
+#### Scenario: A place disappeared under the same server
+
+- **WHEN** a recorded container's handle is absent from a verified inventory of the serving instance it was recorded under, for example because its tab was closed or its pane was killed outside Radar
+- **THEN** the container is retired with the time it was observed, and the containers beside it are untouched
+
+#### Scenario: A server restart retires its records
+
+- **WHEN** the verified serving instance of the backend differs from the one a container was recorded under
+- **THEN** the container is retired even when a new server reports the same handle, and it is never matched by that handle again
 
 ### Requirement: Confirmed container controls are daemon operations
 

@@ -470,8 +470,8 @@ pub(super) fn execute_create(
 /// Dispatches a creation Radar records as one of its own containers.
 ///
 /// The creation is the same primitive one; what this verb adds is that the
-/// container, its label and its provenance are Radar's records, and that the
-/// caller is answered with the container it made.
+/// container and its label are Radar's records, and that the caller is answered
+/// with the container it made.
 pub(super) fn execute_container_create(
     request: &Request,
     core: &Arc<Mutex<Core>>,
@@ -1168,16 +1168,11 @@ pub(super) fn run_container_reload(
         Err(error) => return reload_refused(record, &error, None, core),
     };
     // Everything a reload requires is decided here, and every refusal names what
-    // is missing: only a pane slot runs a recipe, only a container Radar created
-    // has one, and the recipe itself must still be held.
+    // is missing: only a pane slot runs a recipe, the slot must still be served by
+    // the server it was recorded under, and the recipe itself must still be held.
     let eligible = (|| -> Result<(containers::Binding, containers::Recipe), String> {
         if container.kind != containers::Kind::Pane {
             return Err("only a pane slot runs a recipe".to_string());
-        }
-        if container.provenance != containers::Provenance::Created {
-            return Err(
-                "this container is not one Radar created: it has no recipe to run".to_string(),
-            );
         }
         if let Some(at) = container.removed_at.as_deref() {
             return Err(format!("container {} was removed at {at}", container.id));

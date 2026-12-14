@@ -773,11 +773,7 @@ export type RuntimeStatus =
 /**
  * What a container is in the hierarchy.
  */
-export type Kind = "workspace" | "tab" | "pane";
-/**
- * Who made the container.
- */
-export type Provenance = "created" | "observed";
+export type Kind = "workspace" | "pane";
 /**
  * How an execution came to be tracked.
  */
@@ -1654,7 +1650,6 @@ export interface PublicContainer {
   label: string | null;
   observed_at: string | null;
   parent: string | null;
-  provenance: Provenance;
   /**
    * Whether a recipe is held for this container's pane, so a caller knows the
    * slot can be reloaded without reading private storage.

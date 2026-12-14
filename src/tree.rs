@@ -214,12 +214,11 @@ fn unlabelled_workspace_name(workspace_id: &str) -> Option<String> {
 /// The daemon's own identity for the place a row shows, when it records one.
 ///
 /// The backend handle is evidence, never the identity itself: this is what a
-/// control is addressed by, and what says whether Radar made the place.
+/// control is addressed by, and a place with one is a place Radar made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContainerRef {
     pub container_id: String,
     pub kind: Kind,
-    pub provenance: crate::control_plane::containers::Provenance,
     /// The handle the container's binding names, as its backend knows it.
     pub handle: String,
     /// Whether a recipe is held for this container's pane, which is what a reload
@@ -231,8 +230,8 @@ pub struct ContainerRef {
 
 /// The labels and container identities one build resolves its rows from.
 ///
-/// The workspace and pane maps are identities a control is addressed by. A tab
-/// container is not collected: the tree has no tab row, so nothing selects one.
+/// The workspace and pane maps are identities a control is addressed by. Tabs are
+/// labelled from the live inventory only: Radar records no tab.
 #[derive(Default)]
 struct Places<'a> {
     workspaces: HashMap<&'a str, ContainerRef>,
@@ -460,12 +459,11 @@ impl FleetTree {
             .filter_map(|w| Some((w.workspace_id.as_str(), w.label.as_deref()?)))
             .collect();
         workspace_labels.extend(container_labels(inventory, Kind::Workspace));
-        let mut tab_labels: HashMap<&str, &str> = inventory
+        let tab_labels: HashMap<&str, &str> = inventory
             .tabs
             .iter()
             .filter_map(|t| Some((t.tab_id.as_str(), t.label.as_deref()?)))
             .collect();
-        tab_labels.extend(container_labels(inventory, Kind::Tab));
         let places = Places {
             workspaces,
             panes,
@@ -1234,7 +1232,6 @@ fn container_refs(inventory: &FleetObservation, kind: Kind) -> HashMap<&str, Con
                 ContainerRef {
                     container_id: container.container_id.clone(),
                     kind: container.kind,
-                    provenance: container.provenance,
                     handle: binding.handle.clone(),
                     recipe: container.recipe,
                     unresolved: container.unresolved.clone(),
@@ -1323,9 +1320,7 @@ mod tests {
         assert_eq!(unlabelled_workspace_name("wA"), None);
         assert_eq!(unlabelled_workspace_name("tmux:radar:"), None);
     }
-    use crate::control_plane::containers::{
-        Binding as ContainerBinding, Provenance, PublicContainer,
-    };
+    use crate::control_plane::containers::{Binding as ContainerBinding, PublicContainer};
     use crate::model::{FleetObservation, Location, RuntimeStatus, Tab, Workspace};
 
     fn fixture_state() -> ObservationState {
@@ -1349,7 +1344,6 @@ mod tests {
             label: Some(label.to_string()),
             created_by: None,
             recipe: false,
-            provenance: Provenance::Created,
             binding: Some(ContainerBinding {
                 backend: "fake".into(),
                 incarnation: None,
@@ -1424,7 +1418,6 @@ mod tests {
             label: None,
             created_by: None,
             recipe: false,
-            provenance: Provenance::Created,
             binding: Some(ContainerBinding {
                 backend: "fake".into(),
                 incarnation: None,
@@ -1480,7 +1473,6 @@ mod tests {
                 let container = container.as_ref().expect("the workspace container");
                 assert_eq!(container.container_id, "c1");
                 assert_eq!(container.handle, "wA");
-                assert_eq!(container.provenance, Provenance::Created);
             }
             other => panic!("a workspace group: {other:?}"),
         }

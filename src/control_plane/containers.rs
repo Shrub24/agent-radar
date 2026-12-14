@@ -1,4 +1,4 @@
-//! Logical containers: the workspace, tab and pane slots the fleet is grouped by.
+//! Logical containers: the workspaces and pane slots Radar created.
 //!
 //! A container is identified by its own durable id. The backend's name, the
 //! verified incarnation of the process serving the handle, and the raw handle are
@@ -26,7 +26,6 @@ use crate::runtime::{BackendIdentity, CloseTarget, CreateRequest, CreatedLocatio
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Workspace,
-    Tab,
     Pane,
 }
 
@@ -35,7 +34,6 @@ impl Kind {
     pub fn target(self, handle: &str) -> CloseTarget {
         match self {
             Self::Workspace => CloseTarget::Workspace(handle.to_string()),
-            Self::Tab => CloseTarget::Tab(handle.to_string()),
             Self::Pane => CloseTarget::Pane(handle.to_string()),
         }
     }
@@ -69,17 +67,6 @@ pub struct DeleteRequest {
     pub frozen: Option<CloseRequest>,
 }
 
-/// Who made the container.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Provenance {
-    /// This daemon created it, so its recipe and its reload are ours.
-    Created,
-    /// Only observed in the backend. Never recorded as ours, never reloaded
-    /// from an invented recipe.
-    Observed,
-}
-
 /// Where a container's handle lives, and which incarnation answered for it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -109,7 +96,6 @@ pub struct Container {
     /// public facts, and no read carries them.
     #[serde(default)]
     pub recipe: bool,
-    pub provenance: Provenance,
     /// Absent when creation could not establish it: the container is recorded
     /// unresolved rather than bound to a guessed handle.
     pub binding: Option<Binding>,
@@ -127,12 +113,14 @@ pub struct Container {
 pub enum Observed {
     /// The recorded instance still serves the recorded handle.
     Present,
-    /// No backend reports the handle.
-    Missing,
-    /// The handle exists, but under a different serving instance.
-    Replaced,
-    /// The incarnation serving the handle could not be verified, so nothing is
-    /// concluded.
+    /// The place is verifiably gone: its serving server was replaced, or the
+    /// current verified server no longer reports its handle. Tmux never reuses a
+    /// pane, window or session id within one server, so absence under the same
+    /// incarnation is proof. The record is retired, and no live record may name a
+    /// handle a later server reuses.
+    Gone,
+    /// The incarnation serving the handle could not be verified, or the binding
+    /// names another backend, so nothing is concluded.
     Unavailable,
 }
 
@@ -145,14 +133,10 @@ pub struct ContainerObservation {
 
 impl ContainerObservation {
     /// The reason a container in this state carries, or `None` when the binding is
-    /// trusted right now.
+    /// trusted right now. A retired container carries none: it is removed instead.
     pub fn unresolved_reason(&self) -> Option<&'static str> {
         match self.state {
-            Observed::Present => None,
-            Observed::Missing => Some("no backend reports this container's handle"),
-            Observed::Replaced => {
-                Some("this container's handle now exists under a different serving incarnation")
-            }
+            Observed::Present | Observed::Gone => None,
             Observed::Unavailable => {
                 Some("the incarnation serving this container's handle could not be verified")
             }
@@ -166,81 +150,46 @@ impl ContainerObservation {
     /// seeing the same thing is not a change, and `observed_at` says when the
     /// binding was last observed *to change* rather than when it was last read.
     pub fn is_recorded_by(&self, container: &Container) -> bool {
-        container.observed_at.is_some()
+        self.state != Observed::Gone
+            && container.observed_at.is_some()
             && container.unresolved.as_deref() == self.unresolved_reason()
     }
 
-    /// Applies one observation without rewriting identity or binding. A
-    /// reconciliation reports drift; it never repairs a binding or adopts a
-    /// handle.
+    /// Applies one observation without rewriting identity or binding. A place
+    /// verifiably gone is retired; anything else only reports drift.
     pub fn apply_to(&self, container: &mut Container, at: &str) {
         container.observed_at = Some(at.to_owned());
         container.unresolved = self.unresolved_reason().map(str::to_owned);
+        if self.state == Observed::Gone {
+            container.removed_at = Some(at.to_owned());
+        }
     }
 }
 
 impl Container {
     /// What a fresh inventory says about this container's binding.
     ///
-    /// A binding with no recorded incarnation, or a handle whose incarnation
-    /// cannot be verified now, is unavailable rather than present: an unfenced
-    /// handle cannot be told apart from a later server reusing it.
-    pub fn observed(&self, seen: &[Binding]) -> ContainerObservation {
-        let Some(recorded) = self.binding.as_ref() else {
-            return ContainerObservation {
-                state: Observed::Unavailable,
-            };
-        };
-        let Some(recorded) = recorded.incarnation.as_ref() else {
-            return ContainerObservation {
-                state: Observed::Unavailable,
-            };
-        };
-        let mut matched = false;
-        for candidate in seen
-            .iter()
-            .filter(|candidate| candidate.backend == self.binding_backend())
-            .filter(|candidate| candidate.handle == self.binding_handle())
-        {
-            let Some(incarnation) = candidate.incarnation.as_ref() else {
-                // The handle is reported, but the process serving it was not
-                // verified, so this snapshot confirms nothing.
-                return ContainerObservation {
-                    state: Observed::Unavailable,
-                };
-            };
-            if incarnation == recorded {
-                return ContainerObservation {
-                    state: Observed::Present,
-                };
-            }
-            matched = true;
-        }
-        ContainerObservation {
-            state: if matched {
-                Observed::Replaced
-            } else {
-                Observed::Missing
+    /// A binding with no recorded incarnation, or a snapshot whose incarnation
+    /// cannot be verified, is unavailable rather than present: an unfenced handle
+    /// cannot be told apart from a later server reusing it. A snapshot served by a
+    /// verified incarnation other than the recorded one, or one under the recorded
+    /// incarnation that no longer reports the handle, shows the place gone.
+    pub fn observed(&self, inventory: &Inventory) -> ContainerObservation {
+        let state = match (self.binding.as_ref(), inventory.incarnation.as_ref()) {
+            (Some(binding), Some(current)) => match binding.incarnation.as_ref() {
+                Some(_) if binding.backend != inventory.backend => Observed::Unavailable,
+                Some(recorded) if recorded != current => Observed::Gone,
+                Some(_) if inventory.holds(self.kind, &binding.handle) => Observed::Present,
+                Some(_) => Observed::Gone,
+                None => Observed::Unavailable,
             },
-        }
+            _ => Observed::Unavailable,
+        };
+        ContainerObservation { state }
     }
 
-    fn binding_backend(&self) -> &str {
-        self.binding
-            .as_ref()
-            .map(|binding| binding.backend.as_str())
-            .unwrap_or_default()
-    }
-
-    fn binding_handle(&self) -> &str {
-        self.binding
-            .as_ref()
-            .map(|binding| binding.handle.as_str())
-            .unwrap_or_default()
-    }
-
-    /// The read a consumer sees: identity, binding and provenance as separate
-    /// facts, and nothing private.
+    /// The read a consumer sees: identity and binding as separate facts, and
+    /// nothing private.
     pub fn public(&self) -> PublicContainer {
         PublicContainer {
             container_id: self.id.clone(),
@@ -249,7 +198,6 @@ impl Container {
             label: self.label.clone(),
             created_by: self.created_by.clone(),
             recipe: self.recipe,
-            provenance: self.provenance,
             binding: self.binding.clone(),
             created_at: self.created_at.clone(),
             observed_at: self.observed_at.clone(),
@@ -272,7 +220,6 @@ pub struct PublicContainer {
     /// Whether a recipe is held for this container's pane, so a caller knows the
     /// slot can be reloaded without reading private storage.
     pub recipe: bool,
-    pub provenance: Provenance,
     pub binding: Option<Binding>,
     pub created_at: String,
     pub observed_at: Option<String>,
@@ -339,8 +286,9 @@ pub struct Confirmed<'a> {
 ///
 /// Only the identity the request asked for is recorded. The other identities a
 /// runtime reports are context, and recording them would duplicate a container
-/// that already exists. The parent link is recorded only when it resolves to a
-/// container this daemon already records; an unresolved parent stays absent
+/// that already exists. A tab is the window a pane slot opens in, and Radar does
+/// not record windows: the pane is the container. A pane's parent is the workspace
+/// Radar records for it, when there is one; an unresolved parent stays absent
 /// rather than being guessed.
 pub fn record_created(
     registry: &Registry,
@@ -357,21 +305,11 @@ pub fn record_created(
         label,
         created_by,
     } = confirmed;
-    let (kind, handle, target) = match request {
-        CreateRequest::Workspace { .. } => (Kind::Workspace, created.workspace_id.as_deref(), None),
-        CreateRequest::Tab { workspace_id, .. } => (
-            Kind::Tab,
-            created.tab_id.as_deref(),
-            created
-                .workspace_id
-                .as_deref()
-                .or(Some(workspace_id.as_str())),
-        ),
-        CreateRequest::PaneSplit { pane_id, .. } => (
-            Kind::Pane,
-            created.pane_id.as_deref(),
-            Some(pane_id.as_str()),
-        ),
+    let (kind, handle) = match request {
+        CreateRequest::Workspace { .. } => (Kind::Workspace, created.workspace_id.as_deref()),
+        CreateRequest::Tab { .. } | CreateRequest::PaneSplit { .. } => {
+            (Kind::Pane, created.pane_id.as_deref())
+        }
     };
     // The runtime did not name what it made, so there is no container to record:
     // a container is never invented from the request.
@@ -381,11 +319,15 @@ pub fn record_created(
     let mut log = registry.events.lock().unwrap_or_else(|e| e.into_inner());
     let parent = match kind {
         Kind::Workspace => None,
-        Kind::Tab => recorded_container(&log, backend, incarnation.as_ref(), target),
-        // A new pane sits in the tab its target pane is in, so the parent is the
-        // target's recorded parent rather than the target itself.
-        Kind::Pane => recorded_container(&log, backend, incarnation.as_ref(), target)
-            .and_then(|id| log.container(&id).and_then(|c| c.parent.clone())),
+        Kind::Pane => created.workspace_id.as_deref().and_then(|workspace| {
+            recorded_container(
+                &log,
+                backend,
+                incarnation.as_ref(),
+                Kind::Workspace,
+                workspace,
+            )
+        }),
     };
     let container = Container {
         id,
@@ -394,7 +336,6 @@ pub fn record_created(
         label,
         created_by,
         recipe,
-        provenance: Provenance::Created,
         binding: Some(Binding {
             backend: backend.name.clone(),
             incarnation,
@@ -415,98 +356,24 @@ pub fn record_created(
     Ok(vec![container])
 }
 
-/// Records a container, as observed, for every place of this server's own
-/// inventory that has none, and returns how many it recorded.
+/// The live container this daemon records for a handle of one kind under one serving
+/// incarnation.
 ///
-/// The inventory is the one server this daemon serves, so adoption reaches
-/// nothing outside it. A place is adopted only under a verified serving
-/// incarnation: an unfenced handle cannot be told from a later server reusing it.
-/// An adopted container is `Observed`: it has no recipe, so it is never reloaded,
-/// and it is never claimed as Radar's. Places already recorded, including by a
-/// creation, are left exactly as they are, so a pass over an unchanged server
-/// appends nothing.
-pub fn adopt(
-    registry: &Registry,
-    observation: &FleetObservation,
-    backend: &BackendIdentity,
-    incarnation: Option<&ProcessIdentity>,
-    at: &str,
-) -> Result<usize, String> {
-    let Some(incarnation) = incarnation else {
-        return Ok(0);
-    };
-    let mut log = registry.events.lock().unwrap_or_else(|e| e.into_inner());
-    let mut adopted = 0;
-    // Parents first, so a child resolves its parent in the same pass.
-    let mut places: Vec<(Kind, &str, Option<&str>)> = Vec::new();
-    for workspace in &observation.workspaces {
-        places.push((Kind::Workspace, workspace.workspace_id.as_str(), None));
-    }
-    for tab in &observation.tabs {
-        places.push((
-            Kind::Tab,
-            tab.tab_id.as_str(),
-            Some(tab.workspace_id.as_str()),
-        ));
-    }
-    for pane in &observation.panes {
-        places.push((
-            Kind::Pane,
-            pane.location.pane_id.as_str(),
-            Some(pane.location.tab_id.as_str()),
-        ));
-    }
-    for (kind, handle, parent) in places {
-        if recorded_container(&log, backend, Some(incarnation), Some(handle)).is_some() {
-            continue;
-        }
-        let parent = recorded_container(&log, backend, Some(incarnation), parent);
-        let container = Container {
-            id: crate::control_plane::store::random_uuid(),
-            kind,
-            parent,
-            label: None,
-            created_by: None,
-            recipe: false,
-            provenance: Provenance::Observed,
-            binding: Some(Binding {
-                backend: backend.name.clone(),
-                incarnation: Some(incarnation.clone()),
-                handle: handle.to_owned(),
-            }),
-            created_at: at.to_owned(),
-            observed_at: Some(at.to_owned()),
-            unresolved: None,
-            removed_at: None,
-            recorded_at: at.to_owned(),
-        };
-        log.append(
-            crate::control_plane::events::Stream::Container(&container.id),
-            at,
-            Source::TopologyObservation,
-            Transition::ContainerCreated(container.clone()),
-        )?;
-        adopted += 1;
-    }
-    Ok(adopted)
-}
-
-/// The container this daemon records for a handle under one serving incarnation.
-///
-/// A handle under a different incarnation is a different container, a removed
-/// container is never matched again, and a create that established no incarnation
+/// A handle under a different incarnation is a different container, and a removed
+/// container is never matched again. A create that established no incarnation
 /// resolves only a container that established none either.
 fn recorded_container(
     log: &Log,
     backend: &BackendIdentity,
     incarnation: Option<&ProcessIdentity>,
-    handle: Option<&str>,
+    kind: Kind,
+    handle: &str,
 ) -> Option<String> {
-    let handle = handle?;
     log.container_ids()
         .filter_map(|id| log.container(id))
         .find(|container| {
             container.removed_at.is_none()
+                && container.kind == kind
                 && container.binding.as_ref().is_some_and(|binding| {
                     binding.backend == backend.name
                         && binding.handle == handle
@@ -526,7 +393,6 @@ pub struct Inventory {
     pub backend: String,
     pub incarnation: Option<ProcessIdentity>,
     pub workspaces: Vec<String>,
-    pub tabs: Vec<String>,
     pub panes: Vec<String>,
 }
 
@@ -544,11 +410,6 @@ impl Inventory {
                 .iter()
                 .map(|workspace| workspace.workspace_id.clone())
                 .collect(),
-            tabs: observation
-                .tabs
-                .iter()
-                .map(|tab| tab.tab_id.clone())
-                .collect(),
             panes: observation
                 .panes
                 .iter()
@@ -557,20 +418,13 @@ impl Inventory {
         }
     }
 
-    pub fn bindings(&self, kind: Kind) -> Vec<Binding> {
+    /// Whether this snapshot reports `handle` as a place of `kind`.
+    pub fn holds(&self, kind: Kind, handle: &str) -> bool {
         let handles = match kind {
             Kind::Workspace => &self.workspaces,
-            Kind::Tab => &self.tabs,
             Kind::Pane => &self.panes,
         };
-        handles
-            .iter()
-            .map(|handle| Binding {
-                backend: self.backend.clone(),
-                incarnation: self.incarnation.clone(),
-                handle: handle.clone(),
-            })
-            .collect()
+        handles.iter().any(|candidate| candidate == handle)
     }
 }
 
@@ -694,8 +548,7 @@ pub fn record_removed(registry: &Registry, id: &str, at: &str) -> Result<Contain
 #[serde(deny_unknown_fields)]
 pub struct ReconcileOutcome {
     pub present: usize,
-    pub missing: usize,
-    pub replaced: usize,
+    pub gone: usize,
     pub unavailable: usize,
     /// Containers whose record moved while the pass ran, so their observation was
     /// not written over the newer record.
@@ -711,8 +564,7 @@ impl ReconcileOutcome {
     fn count(&mut self, state: Observed) {
         match state {
             Observed::Present => self.present += 1,
-            Observed::Missing => self.missing += 1,
-            Observed::Replaced => self.replaced += 1,
+            Observed::Gone => self.gone += 1,
             Observed::Unavailable => self.unavailable += 1,
         }
     }
@@ -720,10 +572,10 @@ impl ReconcileOutcome {
 
 /// Reconciles recorded containers against one inventory snapshot.
 ///
-/// Each observation is a recorded fact, and the record is never rewritten,
-/// adopted or deleted: a container the backend no longer reports stays recorded
-/// and marked. Nothing is dispatched, so a reconciliation cannot close, reload
-/// or create anything.
+/// Each observation is a recorded fact and the binding is never rewritten. A place
+/// verifiably gone is retired, whether its server was replaced or its handle is no
+/// longer reported under the verified server. Nothing is dispatched, so a
+/// reconciliation cannot close, reload or create anything.
 ///
 /// Paging is fair rather than a sorted prefix: the pass resumes after the last
 /// container it examined and reports where to continue in `next_after`, so a
@@ -753,7 +605,7 @@ pub fn reconcile(
             outcome.skipped += 1;
             continue;
         }
-        let observation = previous.observed(&inventory.bindings(previous.kind));
+        let observation = previous.observed(inventory);
         // Looking again and seeing the same thing is not a change: the record is
         // counted and left as it stands, so a pass over a settled fleet appends
         // nothing and `observed_at` keeps saying when the binding last moved.
@@ -792,7 +644,7 @@ pub fn reconcile(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Location, Pane, Tab, Workspace};
+    use crate::model::{Location, Pane, Workspace};
     use crate::runtime::SplitDirection;
 
     /// A verified serving incarnation, told apart by the pid it names.
@@ -816,15 +668,14 @@ mod tests {
         BackendIdentity::named("fake")
     }
 
-    fn container(binding: Option<Binding>) -> Container {
+    fn container(kind: Kind, binding: Option<Binding>) -> Container {
         Container {
             id: crate::control_plane::store::random_uuid(),
-            kind: Kind::Pane,
+            kind,
             parent: None,
             label: None,
             created_by: None,
             recipe: false,
-            provenance: Provenance::Created,
             binding,
             created_at: "1000".into(),
             observed_at: None,
@@ -834,111 +685,23 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_unfenced_binding_is_never_called_present() {
-        assert_eq!(container(None).observed(&[]).state, Observed::Unavailable);
-        let unfenced = container(Some(Binding {
+    /// One snapshot of the fake backend, served by the incarnation `pid` names.
+    fn inventory(pid: i32, workspaces: &[&str], panes: &[&str]) -> Inventory {
+        Inventory {
             backend: "fake".into(),
-            incarnation: None,
-            handle: "wA:p1".into(),
-        }));
-        // The handle is in the inventory, but nothing says which server made it.
-        assert_eq!(
-            unfenced.observed(&[binding("wA:p1", 42)]).state,
-            Observed::Unavailable
-        );
-        // The record names its incarnation, but the snapshot's was not verified.
-        assert_eq!(
-            container(Some(binding("wA:p1", 42)))
-                .observed(&[Binding {
-                    backend: "fake".into(),
-                    incarnation: None,
-                    handle: "wA:p1".into(),
-                }])
-                .state,
-            Observed::Unavailable
-        );
-    }
-
-    #[test]
-    fn a_reused_handle_is_replaced_and_an_absent_one_is_missing() {
-        let recorded = container(Some(binding("wA:p1", 42)));
-        assert_eq!(
-            recorded.observed(&[binding("wA:p1", 42)]).state,
-            Observed::Present
-        );
-        assert_eq!(
-            recorded.observed(&[binding("wA:p1", 43)]).state,
-            Observed::Replaced
-        );
-        assert_eq!(
-            recorded.observed(&[binding("wA:p9", 42)]).state,
-            Observed::Missing
-        );
-        assert_eq!(recorded.observed(&[]).state, Observed::Missing);
-    }
-
-    #[test]
-    fn an_observation_reports_drift_without_rewriting_the_binding() {
-        let mut recorded = container(Some(binding("wA:p1", 42)));
-        let before = recorded.binding.clone();
-        ContainerObservation {
-            state: Observed::Replaced,
+            incarnation: Some(incarnation(pid)),
+            workspaces: workspaces.iter().map(|id| id.to_string()).collect(),
+            panes: panes.iter().map(|id| id.to_string()).collect(),
         }
-        .apply_to(&mut recorded, "2000");
-        assert_eq!(
-            recorded.binding, before,
-            "a reconciliation never rewrites a binding"
-        );
-        assert_eq!(recorded.observed_at.as_deref(), Some("2000"));
-        assert!(recorded.unresolved.is_some());
-        ContainerObservation {
-            state: Observed::Present,
-        }
-        .apply_to(&mut recorded, "3000");
-        assert!(recorded.unresolved.is_none());
-        assert_eq!(recorded.observed_at.as_deref(), Some("3000"));
     }
 
-    #[test]
-    fn a_removed_container_is_never_matched_by_handle_again() {
+    fn scratch_registry() -> (Registry, std::path::PathBuf) {
         let directory = std::env::temp_dir().join(format!(
             "radar-containers-{}",
             crate::control_plane::store::random_uuid()
         ));
-        let mut log = Log::open(&directory).expect("a container log");
-        let created = container(Some(binding("wA:p1", 42)));
-        let id = created.id.clone();
-        log.append(
-            crate::control_plane::events::Stream::Container(&id),
-            "1000",
-            Source::TopologyControl,
-            Transition::ContainerCreated(created),
-        )
-        .expect("a recorded container");
-        assert_eq!(
-            recorded_container(&log, &backend(), Some(&incarnation(42)), Some("wA:p1")).as_deref(),
-            Some(id.as_str())
-        );
-        assert_eq!(
-            recorded_container(&log, &backend(), Some(&incarnation(43)), Some("wA:p1")),
-            None,
-            "a handle under another incarnation is not this container"
-        );
-        log.append(
-            crate::control_plane::events::Stream::Container(&id),
-            "2000",
-            Source::TopologyControl,
-            Transition::ContainerRemoved,
-        )
-        .expect("a removal");
-        assert_eq!(
-            recorded_container(&log, &backend(), Some(&incarnation(42)), Some("wA:p1")),
-            None,
-            "a removed container is not the container a handle names"
-        );
-        assert!(log.container(&id).expect("the record").removed_at.is_some());
-        let _ = std::fs::remove_dir_all(&directory);
+        let registry = Registry::open_at(&directory, 1000).expect("a registry");
+        (registry, directory)
     }
 
     fn record(registry: &Registry, request: CreateRequest, created: CreatedLocation) -> Container {
@@ -961,7 +724,238 @@ mod tests {
     }
 
     #[test]
-    fn an_inventory_carries_the_current_instance_for_every_handle() {
+    fn an_unfenced_binding_is_never_called_present() {
+        let snapshot = inventory(42, &[], &["wA:p1"]);
+        assert_eq!(
+            container(Kind::Pane, None).observed(&snapshot).state,
+            Observed::Unavailable
+        );
+        let unfenced = container(
+            Kind::Pane,
+            Some(Binding {
+                backend: "fake".into(),
+                incarnation: None,
+                handle: "wA:p1".into(),
+            }),
+        );
+        assert_eq!(unfenced.observed(&snapshot).state, Observed::Unavailable);
+        // The record names its incarnation, but the snapshot's was not verified.
+        let recorded = container(Kind::Pane, Some(binding("wA:p1", 42)));
+        assert_eq!(
+            recorded
+                .observed(&Inventory {
+                    incarnation: None,
+                    ..snapshot
+                })
+                .state,
+            Observed::Unavailable
+        );
+    }
+
+    #[test]
+    fn a_place_the_same_server_stops_reporting_is_gone() {
+        let recorded = container(Kind::Pane, Some(binding("wA:p1", 42)));
+        assert_eq!(
+            recorded.observed(&inventory(42, &[], &["wA:p1"])).state,
+            Observed::Present
+        );
+        assert_eq!(
+            recorded.observed(&inventory(42, &[], &["wA:p9"])).state,
+            Observed::Gone,
+            "tmux never reuses a pane id within one server, so absence is proof"
+        );
+    }
+
+    #[test]
+    fn a_record_under_a_replaced_server_is_retired_whether_or_not_its_handle_is_reported() {
+        let recorded = container(Kind::Pane, Some(binding("wA:p1", 42)));
+        assert_eq!(
+            recorded.observed(&inventory(43, &[], &["wA:p1"])).state,
+            Observed::Gone,
+            "a reused handle is the replaced server's, not this container"
+        );
+        assert_eq!(
+            recorded.observed(&inventory(43, &[], &[])).state,
+            Observed::Gone
+        );
+    }
+
+    #[test]
+    fn a_kind_is_matched_only_against_its_own_places() {
+        let snapshot = inventory(42, &["wA"], &["wA:p1"]);
+        assert!(snapshot.holds(Kind::Workspace, "wA"));
+        assert!(!snapshot.holds(Kind::Pane, "wA"));
+        assert_eq!(
+            container(Kind::Pane, Some(binding("wA", 42)))
+                .observed(&snapshot)
+                .state,
+            Observed::Gone,
+            "a workspace handle is not a pane"
+        );
+    }
+
+    #[test]
+    fn an_observation_reports_drift_without_rewriting_the_binding() {
+        let mut recorded = container(Kind::Pane, Some(binding("wA:p1", 42)));
+        let before = recorded.binding.clone();
+        ContainerObservation {
+            state: Observed::Unavailable,
+        }
+        .apply_to(&mut recorded, "2000");
+        assert_eq!(
+            recorded.binding, before,
+            "a reconciliation never rewrites a binding"
+        );
+        assert_eq!(recorded.observed_at.as_deref(), Some("2000"));
+        assert!(recorded.unresolved.is_some());
+        ContainerObservation {
+            state: Observed::Present,
+        }
+        .apply_to(&mut recorded, "3000");
+        assert!(recorded.unresolved.is_none());
+        assert_eq!(recorded.observed_at.as_deref(), Some("3000"));
+        assert!(recorded.removed_at.is_none());
+    }
+
+    #[test]
+    fn a_retirement_removes_the_record_and_names_no_unresolved_reason() {
+        let mut recorded = container(Kind::Pane, Some(binding("wA:p1", 42)));
+        ContainerObservation {
+            state: Observed::Gone,
+        }
+        .apply_to(&mut recorded, "2000");
+        assert_eq!(recorded.removed_at.as_deref(), Some("2000"));
+        assert!(recorded.unresolved.is_none());
+    }
+
+    #[test]
+    fn a_removed_container_is_never_matched_by_handle_again() {
+        let directory = std::env::temp_dir().join(format!(
+            "radar-containers-{}",
+            crate::control_plane::store::random_uuid()
+        ));
+        let mut log = Log::open(&directory).expect("a container log");
+        let created = container(Kind::Pane, Some(binding("wA:p1", 42)));
+        let id = created.id.clone();
+        log.append(
+            crate::control_plane::events::Stream::Container(&id),
+            "1000",
+            Source::TopologyControl,
+            Transition::ContainerCreated(created),
+        )
+        .expect("a recorded container");
+        assert_eq!(
+            recorded_container(
+                &log,
+                &backend(),
+                Some(&incarnation(42)),
+                Kind::Pane,
+                "wA:p1"
+            )
+            .as_deref(),
+            Some(id.as_str())
+        );
+        assert_eq!(
+            recorded_container(
+                &log,
+                &backend(),
+                Some(&incarnation(43)),
+                Kind::Pane,
+                "wA:p1"
+            ),
+            None,
+            "a handle under another incarnation is not this container"
+        );
+        log.append(
+            crate::control_plane::events::Stream::Container(&id),
+            "2000",
+            Source::TopologyControl,
+            Transition::ContainerRemoved,
+        )
+        .expect("a removal");
+        assert_eq!(
+            recorded_container(
+                &log,
+                &backend(),
+                Some(&incarnation(42)),
+                Kind::Pane,
+                "wA:p1"
+            ),
+            None,
+            "a removed container is not the container a handle names"
+        );
+        assert!(log.container(&id).expect("the record").removed_at.is_some());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// A tab is the window a pane slot opens in: what is recorded is the pane, which
+    /// carries the recipe, under the workspace Radar recorded for it.
+    #[test]
+    fn a_tab_creation_records_the_pane_slot_it_opened_under_its_workspace() {
+        let (registry, directory) = scratch_registry();
+        let workspace = record(
+            &registry,
+            CreateRequest::Workspace {
+                focus: Some(false),
+                directory: None,
+            },
+            CreatedLocation {
+                workspace_id: Some("wA".into()),
+                ..CreatedLocation::default()
+            },
+        );
+        let pane = record(
+            &registry,
+            CreateRequest::Tab {
+                workspace_id: "wA".into(),
+                focus: Some(false),
+            },
+            CreatedLocation {
+                workspace_id: Some("wA".into()),
+                tab_id: Some("wA:t2".into()),
+                pane_id: Some("wA:p2".into()),
+            },
+        );
+        assert_eq!(pane.kind, Kind::Pane);
+        assert_eq!(
+            pane.binding.as_ref().map(|binding| binding.handle.as_str()),
+            Some("wA:p2")
+        );
+        assert_eq!(pane.parent.as_deref(), Some(workspace.id.as_str()));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_creation_that_named_no_pane_records_no_container() {
+        let (registry, directory) = scratch_registry();
+        let recorded = record_created(
+            &registry,
+            Confirmed {
+                id: crate::control_plane::store::random_uuid(),
+                recipe: false,
+                request: &CreateRequest::Tab {
+                    workspace_id: "wA".into(),
+                    focus: Some(false),
+                },
+                created: &CreatedLocation {
+                    workspace_id: Some("wA".into()),
+                    tab_id: Some("wA:t2".into()),
+                    ..CreatedLocation::default()
+                },
+                backend: &backend(),
+                incarnation: Some(incarnation(42)),
+                label: None,
+                created_by: None,
+            },
+            "1000",
+        )
+        .expect("a creation");
+        assert!(recorded.is_empty(), "a window is never recorded as a place");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn an_inventory_carries_the_current_instance_for_every_place() {
         let observation = FleetObservation {
             focus: Default::default(),
             workspaces: vec![Workspace {
@@ -970,12 +964,7 @@ mod tests {
                 number: None,
                 session_path: None,
             }],
-            tabs: vec![Tab {
-                tab_id: "wA:t1".into(),
-                workspace_id: "wA".into(),
-                label: None,
-                number: None,
-            }],
+            tabs: Vec::new(),
             panes: vec![Pane {
                 location: Location {
                     workspace_id: "wA".into(),
@@ -991,20 +980,17 @@ mod tests {
             containers: Vec::new(),
             executions: Vec::new(),
         };
-        let inventory =
-            Inventory::from_observation(&observation, &backend(), Some(incarnation(42)));
-        assert_eq!(inventory.bindings(Kind::Workspace), [binding("wA", 42)]);
-        assert_eq!(inventory.bindings(Kind::Tab), [binding("wA:t1", 42)]);
-        assert_eq!(inventory.bindings(Kind::Pane), [binding("wA:p1", 42)]);
+        assert_eq!(
+            Inventory::from_observation(&observation, &backend(), Some(incarnation(42))),
+            inventory(42, &["wA"], &["wA:p1"])
+        );
     }
 
+    /// A server that replaces the one a pane was recorded under retires that
+    /// record, so the same handle reused by the new server is not a live container.
     #[test]
-    fn reconciling_reports_drift_and_keeps_every_record() {
-        let directory = std::env::temp_dir().join(format!(
-            "radar-containers-{}",
-            crate::control_plane::store::random_uuid()
-        ));
-        let registry = Registry::open_at(&directory, 1000).expect("a registry");
+    fn a_server_restart_retires_its_records() {
+        let (registry, directory) = scratch_registry();
         let pane = record(
             &registry,
             CreateRequest::PaneSplit {
@@ -1017,81 +1003,13 @@ mod tests {
                 ..CreatedLocation::default()
             },
         );
-        let tab = record(
-            &registry,
-            CreateRequest::Tab {
-                workspace_id: "wA".into(),
-                focus: Some(false),
-            },
-            CreatedLocation {
-                workspace_id: Some("wA".into()),
-                tab_id: Some("wA:t2".into()),
-                ..CreatedLocation::default()
-            },
-        );
 
-        // The pane is reported by the instance that recorded it; the tab is not
-        // reported at all.
-        let observed = reconcile(
-            &registry,
-            &Inventory {
-                backend: "fake".into(),
-                incarnation: Some(incarnation(42)),
-                panes: vec!["wA:p2".into()],
-                ..Inventory::default()
-            },
-            None,
-            "2000",
-            16,
-        )
-        .expect("a reconciliation");
+        let observed = reconcile(&registry, &inventory(42, &[], &["wA:p2"]), None, "2000", 16)
+            .expect("a reconciliation");
         assert_eq!(
             observed,
             ReconcileOutcome {
                 present: 1,
-                missing: 1,
-                ..ReconcileOutcome::default()
-            }
-        );
-        let after = read(&registry, &pane.id).expect("a read").expect("a pane");
-        assert_eq!(after.observed_at.as_deref(), Some("2000"));
-        assert!(after.unresolved.is_none());
-        assert_eq!(
-            after.binding, pane.binding,
-            "an observation never rewrites a binding"
-        );
-        let gone = read(&registry, &tab.id).expect("a read").expect("a tab");
-        assert!(
-            gone.unresolved
-                .as_deref()
-                .is_some_and(|reason| reason.contains("no backend reports")),
-            "{gone:?}"
-        );
-        assert!(
-            gone.removed_at.is_none(),
-            "a container the backend no longer reports keeps its record"
-        );
-        assert_eq!(list_after(&registry, None, 16).expect("a page").len(), 2);
-
-        // The same handles under another server are different containers.
-        let observed = reconcile(
-            &registry,
-            &Inventory {
-                backend: "fake".into(),
-                incarnation: Some(incarnation(43)),
-                tabs: vec!["wA:t2".into()],
-                panes: vec!["wA:p2".into()],
-                ..Inventory::default()
-            },
-            None,
-            "3000",
-            16,
-        )
-        .expect("a reconciliation");
-        assert_eq!(
-            observed,
-            ReconcileOutcome {
-                replaced: 2,
                 ..ReconcileOutcome::default()
             }
         );
@@ -1099,15 +1017,181 @@ mod tests {
             read(&registry, &pane.id)
                 .expect("a read")
                 .expect("a pane")
-                .unresolved
-                .as_deref()
-                .is_some_and(|reason| reason.contains("different serving incarnation"))
+                .removed_at
+                .is_none()
         );
+
+        let observed = reconcile(&registry, &inventory(43, &[], &["wA:p2"]), None, "3000", 16)
+            .expect("a reconciliation");
         assert_eq!(
-            list_after(&registry, None, 16).expect("a page").len(),
-            2,
-            "reconciling records observations, not containers"
+            observed,
+            ReconcileOutcome {
+                gone: 1,
+                ..ReconcileOutcome::default()
+            }
         );
+        let retired = read(&registry, &pane.id).expect("a read").expect("a pane");
+        assert_eq!(retired.removed_at.as_deref(), Some("3000"));
+        assert!(retired.unresolved.is_none());
+        assert_eq!(
+            retired.binding, pane.binding,
+            "a retirement keeps the binding"
+        );
+
+        let observed = reconcile(&registry, &inventory(43, &[], &["wA:p2"]), None, "4000", 16)
+            .expect("a reconciliation");
+        assert_eq!(
+            observed,
+            ReconcileOutcome {
+                skipped: 1,
+                ..ReconcileOutcome::default()
+            },
+            "a retired record is history and is not observed again"
+        );
+        // A place the server reports that Radar did not create is never recorded.
+        reconcile(
+            &registry,
+            &inventory(43, &[], &["wA:p2", "wA:p9"]),
+            None,
+            "5000",
+            16,
+        )
+        .expect("a reconciliation");
+        assert_eq!(list_after(&registry, None, 16).expect("a page").len(), 1);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    fn removed(registry: &Registry, id: &str) -> bool {
+        read(registry, id)
+            .expect("a read")
+            .expect("a recorded container")
+            .removed_at
+            .is_some()
+    }
+
+    /// Two pane slots under one workspace, each opened in its own tab.
+    fn two_tabs(registry: &Registry) -> (Container, Container, Container) {
+        let workspace = record(
+            registry,
+            CreateRequest::Workspace {
+                focus: Some(false),
+                directory: None,
+            },
+            CreatedLocation {
+                workspace_id: Some("wA".into()),
+                ..CreatedLocation::default()
+            },
+        );
+        let slot = |pane: &str| {
+            record(
+                registry,
+                CreateRequest::Tab {
+                    workspace_id: "wA".into(),
+                    focus: Some(false),
+                },
+                CreatedLocation {
+                    workspace_id: Some("wA".into()),
+                    tab_id: Some(format!("{pane}-tab")),
+                    pane_id: Some(pane.into()),
+                },
+            )
+        };
+        let first = slot("wA:p2");
+        let second = slot("wA:p3");
+        (workspace, first, second)
+    }
+
+    /// Closing a tab removes the panes it held and leaves the workspace and the
+    /// other tab's pane standing. The closed tab's slot is retired, and the rest are
+    /// untouched.
+    #[test]
+    fn a_closed_tab_retires_only_the_pane_slots_it_held() {
+        let (registry, directory) = scratch_registry();
+        let (workspace, closed, kept) = two_tabs(&registry);
+        reconcile(
+            &registry,
+            &inventory(42, &["wA"], &["wA:p2", "wA:p3"]),
+            None,
+            "2000",
+            16,
+        )
+        .expect("a reconciliation");
+
+        let outcome = reconcile(
+            &registry,
+            &inventory(42, &["wA"], &["wA:p3"]),
+            None,
+            "3000",
+            16,
+        )
+        .expect("a reconciliation");
+        assert_eq!(outcome.gone, 1);
+        assert!(
+            removed(&registry, &closed.id),
+            "the closed tab's slot is retired"
+        );
+        assert!(!removed(&registry, &kept.id), "the other tab's slot stands");
+        assert!(!removed(&registry, &workspace.id), "the workspace stands");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// An operator killing one pane outside Radar takes only that pane: its window
+    /// and the workspace remain, and the record for the killed pane is retired.
+    #[test]
+    fn a_pane_killed_outside_radar_retires_its_slot_alone() {
+        let (registry, directory) = scratch_registry();
+        let (_, killed, survivor) = two_tabs(&registry);
+        reconcile(
+            &registry,
+            &inventory(42, &["wA"], &["wA:p2", "wA:p3"]),
+            None,
+            "2000",
+            16,
+        )
+        .expect("a reconciliation");
+
+        reconcile(
+            &registry,
+            &inventory(42, &["wA"], &["wA:p3"]),
+            None,
+            "3000",
+            16,
+        )
+        .expect("a reconciliation");
+        assert!(removed(&registry, &killed.id));
+        assert!(!removed(&registry, &survivor.id));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// A restarted tmux server that reuses a pane id under a new incarnation does not
+    /// revive the record: it is retired on the first pass that sees the new server,
+    /// and it is never matched by its handle again.
+    #[test]
+    fn a_restarted_server_reusing_a_pane_id_does_not_revive_its_slot() {
+        let (registry, directory) = scratch_registry();
+        let (_, slot, _) = two_tabs(&registry);
+        reconcile(
+            &registry,
+            &inventory(42, &["wA"], &["wA:p2", "wA:p3"]),
+            None,
+            "2000",
+            16,
+        )
+        .expect("a reconciliation");
+
+        let outcome = reconcile(
+            &registry,
+            &inventory(43, &["wA"], &["wA:p2", "wA:p3"]),
+            None,
+            "3000",
+            16,
+        )
+        .expect("a reconciliation");
+        assert_eq!(
+            outcome.gone, 3,
+            "the workspace and both slots belonged to the replaced server"
+        );
+        assert!(removed(&registry, &slot.id));
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

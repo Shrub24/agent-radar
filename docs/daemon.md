@@ -32,17 +32,17 @@ only when the server's places or its verified serving incarnation changed, and
 never for a place already recorded. It waits while a `topology.create` is
 unfinished so a created place is not recorded twice. Recorded containers are then
 re-observed one bounded page per pass, resuming where the last pass stopped, so a
-record set larger than one page is reached in turn. Observed containers have no
-recipe, so `topology.reload` refuses them; `topology.delete` keeps its
-confirmation and its refusal to end a live worker. A tmux `mux.focus` with no
+record set larger than one page is reached in turn. Places Radar did not create
+have no record at all, so `topology.reload` has nothing to run for them;
+`topology.delete` keeps its confirmation and its refusal to end a live worker. A tmux `mux.focus` with no
 attached client is refused (`no tmux client is attached to this server`) before
 anything changes, and a focus never holds its target against a later mutation.
 The dashboard, not the daemon, opens a terminal when a focus is refused for
 want of a client, because only it holds the user's desktop session: it runs
 `[tui] terminal` (else `$TERMINAL -e`) with `tmux -L <server> attach-session -t
 <id>` and asks again. `L` immediately launches `[agents] launch_command` (default
-`["pi"]`) through the user's login/interactive shell, in the selected workspace's
-recorded directory or pane's current directory. The shell initializes its normal
+`["pi"]`) through the user's login/interactive shell, in the directory of the
+workspace the selected row lies in. Radar records the pane slot the launch opens. The shell initializes its normal
 environment and applies direnv for that target; Radar does not copy the dashboard's
 environment. The launch is a managed `topology.create` recipe. Use `a` to add an
 empty shell for arbitrary commands.
@@ -336,19 +336,25 @@ unresolved, not evidence of process exit or assignment completion. See the exact
 
 ## Containers and their controls
 
-A container is the daemon's own durable identity for a place in the hierarchy: a
-workspace, a tab or a pane slot. It carries an id, a parent link, Radar's own
-label and its provenance, and it keeps its backend binding — backend name,
-verified serving process incarnation, raw handle — separate from that identity. A
-handle is evidence, never the identity: a handle reappearing under a different
-serving incarnation is not the recorded container, and a container the daemon
-removed names nothing at all.
+A container is the daemon's own durable identity for a place Radar created: a
+workspace or a pane slot. A tab is not a container; it is tmux's window, drawn
+from the live inventory. A container carries an id, a parent link, Radar's own
+label, and it keeps its backend binding — backend name, verified serving process
+incarnation, raw handle — separate from that identity. A handle is evidence,
+never the identity: a handle reappearing under a different serving incarnation is
+not the recorded container, and a container the daemon removed names nothing at
+all. A place Radar did not create has no container and is never recorded.
 
 Read them with `topology.get` (one id), `topology.list` (paged, `next_after`) and
 `topology.reconcile` (one bounded pass that records per-container observations).
-Reconciliation reports drift — present, missing, replaced, unavailable — with the
-time it was observed and a source label. It never rewrites a binding, adopts a
-foreign handle, deletes a record or dispatches an effect.
+Reconciliation reports each recorded place as present, gone or unavailable, with
+the time it was observed and a source label, and it never rewrites a binding,
+adopts a foreign handle, or dispatches an effect. A place is gone when its tmux
+server incarnation was verifiably replaced, or when a verified inventory of the
+same incarnation no longer reports its handle (tmux never reuses a pane, window or
+session id within one server). A gone place's record is retired: it is marked
+removed, and its handle is never matched again. An unverifiable incarnation is
+unavailable, and nothing is concluded from it.
 
 Three controls change containers. Each takes one caller-chosen request id, is
 recorded before it is answered, and is read back by that id:

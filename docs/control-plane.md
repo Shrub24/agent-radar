@@ -90,7 +90,7 @@ The control socket and the temporary publisher-compatibility socket share one To
 `daemon.ping`, params `{}`:
 
 ```json
-{"protocol":2,"backend":"tmux","instance":"radar","revision":16,"contracts":["registry.v1","registry.facts.v1","events.v1","tasks.list.v1","spawn.v1","spawn.close.v1","spawn.launch_context.v1","spawn.exit_observation.v1","lifecycle.cancel.v1","lifecycle.stop.v1","topology.create.v1","topology.delete.v1","topology.reload.v1","topology.get.v1","topology.list.v1","topology.reconcile.v1","lifecycle.get.v1","lifecycle.list.v1","lifecycle.enroll.v1","lifecycle.restart.v1","lifecycle.abandon.v1","observation.get.v1","communication.messages.v1"]}
+{"protocol":2,"backend":"tmux","instance":"radar","revision":22,"contracts":["registry.v1","registry.facts.v1","events.v1","tasks.list.v1","spawn.v1","spawn.close.v1","spawn.launch_context.v1","spawn.exit_observation.v1","lifecycle.cancel.v1","lifecycle.stop.v1","topology.create.v1","topology.delete.v1","topology.reload.v1","topology.get.v1","topology.list.v1","topology.reconcile.v1","lifecycle.get.v1","lifecycle.list.v1","lifecycle.enroll.v1","lifecycle.restart.v1","lifecycle.abandon.v1","observation.get.v1","communication.messages.v1"]}
 ```
 
 `backend` is the wired physical backend: `tmux` or `none`, never a placeholder. `instance` names the tmux server for a tmux backend and is null otherwise. `revision` is the wire revision of the daemon's build, which increases whenever a method or field is added; Radar's own clients require at least their own revision and show a blocking diagnostic that names the restart when a daemon that outlived an install is older. `contracts` lists the daemon contracts the backend makes servable, which is what an external consumer pins. The backend's `mux.*` declaration stays inside the daemon and is not on the wire. A contract name your build does not know is tolerated; ignore it.
@@ -131,7 +131,7 @@ Daemon contracts are versioned promises that the daemon serves the methods its i
 | `topology.delete.v1` | `mux.close` | `topology.delete`: the guarded close of a container's place and its removal records |
 | `topology.reload.v1` | `mux.launch` + `mux.exit_observation` | `topology.reload`: a pane container's recorded recipe, run again |
 | `topology.get.v1`, `topology.list.v1` | — | container reads |
-| `topology.reconcile.v1` | `mux.observe` | one bounded reconciliation pass over recorded containers |
+| `topology.reconcile.v1` | `mux.observe` | one bounded reconciliation pass over recorded containers; a place verifiably gone is retired |
 | `lifecycle.cancel.v1`, `lifecycle.stop.v1` | `mux.lifecycle_tracking` | `lifecycle.cancel`, `lifecycle.stop` |
 | `lifecycle.enroll.v1` | `mux.lifecycle_tracking` + `mux.observe` | `lifecycle.enroll` |
 | `lifecycle.restart.v1` | `mux.lifecycle_tracking` + `mux.create` + `mux.launch` | `lifecycle.restart` |
@@ -348,7 +348,7 @@ aggregated with other attachments and existing readers and released on loss.
 
 #### Shared command interactions
 
-A command that changes the world is a session command: the frontend sends what the operator asked for and which row they were looking at, and never the target. `delete`, `restart`, `create_container` and `reload_container` run this way, as does `new_workspace`. An action such as:
+A command that changes the world is a session command: the frontend sends what the operator asked for and which row they were looking at, and never the target. `delete`, `restart`, `create_container` and `reload_container` run this way, as does `new_workspace`. `create_container` (`a`) adds a tab to the workspace the selected row lies in, and a configured launch (`L`) does the same and starts in that workspace's directory; both take the workspace from the live inventory, never from the row's own record. An action such as:
 
 ```json
 {"request":"action","attachment_id":"<origin UUID>","action_id":1,"gate":0,"action":{"action":"run_command","command":"new_workspace","row":null}}

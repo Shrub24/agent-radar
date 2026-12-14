@@ -174,7 +174,10 @@ impl Contract {
 /// client reads those names with the old meanings, so it must not connect.
 /// Bumped 20 to 21 when an execution was published with one `phase` in place of
 /// its `state` and `ended`.
-pub const PROTOCOL_REVISION: u32 = 21;
+/// Bumped 21 to 22 when containers record only places Radar created: provenance
+/// is gone, tabs are no longer containers, and a pane slot is recorded in place of
+/// the tab a launch opened.
+pub const PROTOCOL_REVISION: u32 = 22;
 
 /// What the handshake advertises: the daemon contracts the backend's primitive set
 /// can serve, which is the list an external consumer pins. The backend's own
@@ -207,8 +210,8 @@ pub enum Operation {
     /// command launched in it.
     Spawn,
     /// Creation of a location Radar records as one of its own containers. The
-    /// primitive create is the same; the container, its label and its provenance
-    /// are what this verb adds.
+    /// primitive create is the same; the container and its label are what this
+    /// verb adds.
     CreateContainer,
     /// Deletion of a container Radar recorded: the same close a generic one
     /// dispatches, guarded by the container's own binding and the frozen target.
