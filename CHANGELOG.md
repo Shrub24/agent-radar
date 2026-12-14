@@ -2,9 +2,9 @@
 
 Radar is alpha: breaking changes are expected and bump the minor version. The wire revision (`radar --version` prints it) is the compatibility contract with pi-radar; the version is for people.
 
-## Unreleased
+## Radar 0.14.0 (wire 22)
 
-Wire revision 22. Run `radar reset --hard` before the first start: old state is not migrated.
+Paired with pi-radar 0.18.0. Run `radar reset --hard` before the first start: old state is not migrated.
 
 - Radar records only the places it created. A workspace or pane slot has a container record; a place Radar did not create has none, and the live inventory is its only source. "Created by radar" means "has a record": the `observed` provenance, the adoption pass and the provenance field are gone.
 - A tab is not a container. `L` and `a` still open a tab, which is how a pane is obtained, and Radar records the pane slot it opened, holding the recipe. The tab container kind is gone.
