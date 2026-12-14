@@ -33,7 +33,26 @@ durable events stay separate delivery classes.
    oversized-observation degraded mode (1 MiB cap); `Exit::Unresolved`
    conflating "no identity" with "uninspectable"; unbounded `Owed`
    reconciliation; multi-tmux-client focus.
-7. **Then product work:** workspace-recovery, tmux naming.
+7. **Then product work**, in this order (agreed 2026-12-15):
+   1. **Close reports carry late completions** (done, unreleased).
+   2. **Global hotkeys** (in progress): `radar act <command>` submits the
+      sidebar's shared command for the focused pane through the UI session; the
+      workspace host binds a configurable leader key (default F9) into a `radar`
+      key table whose letters mirror the sidebar (`L a r R D`).
+   3. **Save and relaunch state.** A reset, reboot or tmux crash loses every
+      workspace and agent. Save the created places and each agent's subject and
+      session continuously, and relaunch them on command (not automatically, so a
+      bad snapshot never starts anything on its own): each workspace in its
+      directory, each agent in it resuming its session through the same recipe
+      `r` uses. Needs a design pass first: what is saved, when, and where it lives
+      across `radar reset --hard`.
+   4. **Session picker**, built on the relaunch in 3: choose a Pi session (name,
+      directory, recency) and resume it in a new pane of the selected workspace,
+      as `L` with a chosen session. Open: whether it lists only sessions under the
+      workspace's directory.
+   5. Smaller: `L`/`a` on a task row resolving its agent's workspace; the flaky
+      `service` environment test; Herdsman's broken integration suite; the
+      test and gate audit below; tmux naming.
 
 Not planned: an async rewrite of the domain actor (Tokio is already used for
 transport; the actor's sync loop is measurement-driven only), a generic RPC or

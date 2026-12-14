@@ -2,6 +2,10 @@
 
 Radar is alpha: breaking changes are expected and bump the minor version. The wire revision (`radar --version` prints it) is the compatibility contract with pi-radar; the version is for people.
 
+## Unreleased
+
+- A pane, tab or workspace close reports how each stopped agent ended, including the code or signal its supervisor sends just after the exit. The report was assembled when the exit was verified, before that status arrived, so it intermittently said `exited` with no completion.
+
 ## Radar 0.14.1
 
 - A focus or launch the sidebar asked for no longer leaves its answer in the footer for good. Its pending answer put a line up, and the completion that moved the keyboard skipped clearing it.

@@ -310,11 +310,6 @@ pub(super) fn close_place(
         })
         .collect();
     let ended = subjects::cancel_many(&registry, &targets, verifier.as_ref(), store::now_ms());
-    let keys: Vec<_> = targets
-        .iter()
-        .map(|target| target.registration_id.clone())
-        .collect();
-    subjects::await_completions(&registry, &keys);
     let resource = remove_place(
         core,
         backend,

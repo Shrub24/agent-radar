@@ -3119,7 +3119,7 @@ pub fn cancel_many(
             now_ms,
             &shutdown,
         ) {
-            Ok(Stage::Settled(exit)) => ended.push(ended_execution(registry, target, exit)),
+            Ok(Stage::Settled(exit)) => ended.push(ended_execution(target, exit)),
             // Only a verified exit is an exit. An unresolved or unverified verdict
             // says the daemon could not establish one, so the agent is a survivor:
             // recording an exit here would authorise closing the place over it.
@@ -3131,7 +3131,7 @@ pub fn cancel_many(
             }) => watching.push((target, descriptor, signal, scope, scope_note)),
             Err(error) => {
                 tracing::warn!(%error, execution = %target.registration_id, "the stop could not be staged");
-                ended.push(unverified_execution(registry, target, error));
+                ended.push(unverified_execution(target, error));
             }
         }
     }
@@ -3155,7 +3155,7 @@ pub fn cancel_many(
                 .as_ref()
                 .is_none_or(|descriptor| process_control::terminate(descriptor).is_err())
         {
-            ended.push(unverified_execution(registry, target, UNRESPONSIVE.into()));
+            ended.push(unverified_execution(target, UNRESPONSIVE.into()));
             continue;
         }
         signalled.push((target, descriptor, scope, note));
@@ -3170,12 +3170,12 @@ pub fn cancel_many(
         });
         match empty {
             Ok(true) if gone => match record_exit_of_registration(registry, target, now_ms) {
-                Ok(()) => ended.push(ended_execution(registry, target, Exit::Exited)),
-                Err(error) => ended.push(unverified_execution(registry, target, error)),
+                Ok(()) => ended.push(ended_execution(target, Exit::Exited)),
+                Err(error) => ended.push(unverified_execution(target, error)),
             },
             Err(error) => {
                 tracing::warn!(%error, execution = %target.registration_id, "scope membership is unresolved");
-                ended.push(unverified_execution(registry, target, error));
+                ended.push(unverified_execution(target, error));
             }
             _ => pending.push((target, scope, note)),
         }
@@ -3196,20 +3196,34 @@ pub fn cancel_many(
                 note.as_deref(),
             );
             tracing::warn!(?exit, execution = %target.registration_id, "execution exit is unverified");
-            ended.push(ended_execution(registry, target, exit));
+            ended.push(ended_execution(target, exit));
             continue;
         };
         let end = await_escalation(&scope, &shutdown);
         if end.emptied && record_exit_of_registration(registry, target, now_ms).is_ok() {
-            ended.push(ended_execution(registry, target, Exit::Exited));
+            ended.push(ended_execution(target, Exit::Exited));
         } else {
             tracing::warn!(failure = ?end.failure, dispatch = ?dispatch, execution = %target.registration_id, "escalation exit is unverified");
             ended.push(ended_execution(
-                registry,
                 target,
                 Exit::Unverified(UNRESPONSIVE.into()),
             ));
         }
+    }
+    // The supervisor reports how its program ended only after the exit this
+    // batch verified, so the report waits one window for those reports before
+    // reading them; a report read at verification time would miss most of them.
+    let exited: Vec<_> = ended
+        .iter()
+        .filter(|ended| ended.end == ExecutionEnd::Exited)
+        .map(|ended| ended.registration_id.clone())
+        .collect();
+    await_completions(registry, &exited);
+    for ended in &mut ended {
+        ended.completion = read_process(registry, &ended.registration_id)
+            .ok()
+            .flatten()
+            .and_then(|process| process.completion);
     }
     Cancelled { ended, escalated }
 }
@@ -3218,26 +3232,20 @@ pub fn cancel_many(
 /// asked anything further.
 const UNRESPONSIVE: &str = "the process outlived the shutdown window";
 
-/// The execution a batch addressed, with what the records say about it.
-fn ended_execution(registry: &Registry, target: &ExecutionRef, exit: Exit) -> EndedExecution {
+/// The execution a batch addressed and how it ended; its completion is read once
+/// the batch has waited for the supervisors' reports.
+fn ended_execution(target: &ExecutionRef, exit: Exit) -> EndedExecution {
     EndedExecution {
         subject_id: target.subject_id.clone(),
         registration_id: target.registration_id.clone(),
         end: ExecutionEnd::from(&exit),
-        completion: read_process(registry, &target.registration_id)
-            .ok()
-            .flatten()
-            .and_then(|process| process.completion),
+        completion: None,
     }
 }
 
 /// A verdict this batch could not establish, and why.
-fn unverified_execution(
-    registry: &Registry,
-    target: &ExecutionRef,
-    reason: String,
-) -> EndedExecution {
-    ended_execution(registry, target, Exit::Unverified(reason))
+fn unverified_execution(target: &ExecutionRef, reason: String) -> EndedExecution {
+    ended_execution(target, Exit::Unverified(reason))
 }
 
 /// Records the exit of the execution a batch addressed.
@@ -6542,6 +6550,45 @@ mod tests {
         for child in &mut children {
             let _ = child.0.wait();
         }
+    }
+
+    #[test]
+    fn a_cancel_reports_the_completion_its_supervisor_sends_after_the_exit() {
+        let scratch = Scratch::new("cancel-completion");
+        let registry = scratch.registry();
+        let (claim_id, mut child, identity) = captured_child(&registry);
+        let registration = read_claim(&registry, &claim_id)
+            .expect("read")
+            .expect("claim")
+            .process
+            .registration_id;
+        let key = read_process(&registry, &registration)
+            .expect("read")
+            .expect("execution")
+            .completion_key
+            .expect("the supervisor's key");
+        // The supervisor reaps its program and only then reports: always after
+        // the exit a cancel verifies.
+        let targets = targets(&registry, std::slice::from_ref(&claim_id));
+        let cancelled = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                child.0.wait().expect("wait");
+                std::thread::sleep(Duration::from_millis(100));
+                record_completion(&registry, &identity, &key, None, Some(15), 5)
+                    .expect("completion");
+            });
+            cancel_many(&registry, &targets, &LocalProcfsVerifier, 3)
+        });
+
+        let [ended] = cancelled.ended.as_slice() else {
+            panic!("one execution: {:?}", cancelled.ended);
+        };
+        assert_eq!(ended.end, ExecutionEnd::Exited);
+        assert_eq!(
+            ended.completion.as_ref().and_then(|done| done.signal),
+            Some(15),
+            "the report carries the status that arrived after the exit"
+        );
     }
 
     #[test]
