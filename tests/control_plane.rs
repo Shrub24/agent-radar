@@ -7653,9 +7653,9 @@ fn the_wire_shapes_of_spawn_are_validated_before_dispatch() {
 
     let cases = [
         (
-            "a command that is not absolute",
-            spawn_params(&parent, "pi", &[]),
-            "must be an absolute printable path",
+            "a command that is a relative path",
+            spawn_params(&parent, "bin/pi", &[]),
+            "must be an absolute path or a program name",
         ),
         (
             "an argument a terminal would act on",

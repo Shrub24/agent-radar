@@ -255,6 +255,15 @@ impl CommandOutcome {
         }
     }
 
+    /// Why the request was refused or failed, as the daemon worded it: an error
+    /// answer's message, or the message the recorded request settled with.
+    pub fn reason(&self) -> Option<&str> {
+        match self.answer.as_deref()? {
+            CommandAnswer::Error { error, .. } => Some(error.message.as_str()),
+            CommandAnswer::Domain { result, .. } => result.request.message.as_deref(),
+        }
+    }
+
     pub fn failure(&self) -> Option<&OutcomeError> {
         match self.answer.as_deref()? {
             CommandAnswer::Error { error, .. } => Some(error),

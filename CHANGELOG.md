@@ -2,9 +2,11 @@
 
 Radar is alpha: breaking changes are expected and bump the minor version. The wire revision (`radar --version` prints it) is the compatibility contract with pi-radar; the version is for people.
 
-## Unreleased
+## Radar 0.14.1
 
 - A focus or launch the sidebar asked for no longer leaves its answer in the footer for good. Its pending answer put a line up, and the completion that moved the keyboard skipped clearing it.
+- `r` restarts an agent launched with a program name, as the default `launch_command = ["pi"]` is. Restart refused any executable that was not an absolute path, though the login shell a launch runs through resolves the name on its directory's PATH. A relative path is still refused.
+- A refused or failed request shows the daemon's reason in the footer instead of its request id.
 
 ## Radar 0.14.0 (wire 22)
 

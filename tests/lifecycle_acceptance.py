@@ -138,8 +138,16 @@ class Acceptance:
             '''))
         agent.chmod(0o700)
         self.config.write_text(f'[server]\nbackend = "tmux"\ntmux_server = {json.dumps(self.server)}\n'
-                               f'[agents]\nlaunch_command = [{json.dumps(str(agent))}]\n')
-        env = {**os.environ, "RADAR_CONFIG": str(self.config), "RADAR_CONTROL_BACKEND": "tmux",
+                               '[agents]\nlaunch_command = ["pi"]\n')
+        # The launch command is a program name, as the default `pi` is: the login
+        # shell a launch runs through resolves it, here from a sandbox HOME whose
+        # profile puts the agent on PATH after the system profile has set it.
+        home = self.root / "home"
+        home.mkdir()
+        (home / ".bash_profile").write_text(f'export PATH={shlex.quote(str(self.root))}:"$PATH"\n')
+        self.tmux("set-environment", "-g", "HOME", str(home))
+        env = {**os.environ, "HOME": str(home), "SHELL": shutil.which("bash"),
+               "RADAR_CONFIG": str(self.config), "RADAR_CONTROL_BACKEND": "tmux",
                "RADAR_TMUX_SERVER": self.server,
                "RADAR_CONTROL_SOCKET": str(self.socket),
                "RADAR_CONTROL_STATE": str(self.state)}

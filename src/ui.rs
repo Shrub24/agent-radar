@@ -723,6 +723,22 @@ fn regions(area: Rect, wanted: u16) -> (Rect, Rect) {
 }
 
 /// The first line of `text`, since a footer line holds one.
+/// What the footer says after an outcome's status: a refusal or failure says
+/// why, as the daemon worded it; anything else names its request.
+fn outcome_detail(
+    outcome: &crate::control_plane::public_contracts::ui_session::CommandOutcome,
+) -> String {
+    use crate::control_plane::public_contracts::ui_session::CommandStatus;
+    match outcome.status {
+        CommandStatus::Completed | CommandStatus::Admitted | CommandStatus::DispatcherAccepted => {
+            None
+        }
+        _ => outcome.reason(),
+    }
+    .map(|reason| sanitize(&first_line(reason)))
+    .unwrap_or_else(|| sanitize(&outcome.request_id))
+}
+
 fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or_default().to_string()
 }
@@ -866,7 +882,7 @@ fn footer(app: &App, width: usize, focus: &Focus) -> Vec<Line<'static>> {
         action_lines.push(Line::from(vec![
             Span::styled(format!("{text} "), style),
             Span::styled(
-                elide(&sanitize(&outcome.request_id), room),
+                elide(&outcome_detail(outcome), room),
                 Style::new().fg(palette.subtle),
             ),
         ]));
@@ -2650,6 +2666,23 @@ mod tests {
         assert_eq!(elide("日本語日本語", 7), "日本語…");
         assert_eq!(first_line("one\ntwo"), "one");
         assert_eq!(elide("anything", 0), "…");
+    }
+
+    #[test]
+    fn a_refused_outcome_says_why_and_a_completed_one_names_its_request() {
+        use crate::control_plane::protocol::Code;
+        use crate::control_plane::public_contracts::ui_session::{CommandOutcome, CommandStatus};
+        let refused = CommandOutcome::error(
+            "r1",
+            CommandStatus::Refused,
+            Code::BadParams,
+            "still running\nmore",
+        );
+        assert_eq!(outcome_detail(&refused), "still running");
+        let completed = CommandOutcome::new("r2", CommandStatus::Completed);
+        assert_eq!(outcome_detail(&completed), "r2");
+        let unexplained = CommandOutcome::new("r3", CommandStatus::Refused);
+        assert_eq!(outcome_detail(&unexplained), "r3");
     }
 
     #[test]

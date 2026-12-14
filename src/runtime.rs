@@ -419,16 +419,20 @@ impl LaunchRequest {
     }
 }
 
-/// Whether a command a caller resolved is one this seam can carry: an absolute
-/// printable executable, and argv free of terminal control sequences other than
-/// a newline, which is ordinary argument text.
+/// Whether a command a caller resolved is one this seam can carry: a printable
+/// executable that is an absolute path or a bare program name, and argv free of
+/// terminal control sequences other than a newline, which is ordinary argument
+/// text. A program name is resolved on the PATH of the login shell a launch runs
+/// through in its own directory, which is what lets `L` name `pi`; a relative
+/// path is refused because it would depend on that directory by accident.
 ///
 /// The wire boundary and the launch it becomes share these rules, so a command a
 /// caller may ask for is exactly a command this seam accepts. What a *backend*
 /// can deliver is a separate limit, stated by that backend's own `launch`.
 pub fn validate_command(executable: &str, argv: &[String]) -> Result<(), String> {
-    if !executable.starts_with('/') || executable.chars().any(char::is_control) {
-        return Err("`executable` must be an absolute printable path".to_string());
+    let named = !executable.is_empty() && !executable.contains('/');
+    if !(executable.starts_with('/') || named) || executable.chars().any(char::is_control) {
+        return Err("`executable` must be an absolute path or a program name".to_string());
     }
     if argv.iter().any(|argument| {
         argument
@@ -1215,6 +1219,17 @@ impl<T: RuntimeProvider + ?Sized> RuntimeProvider for Arc<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launch_names_its_program_by_absolute_path_or_by_name() {
+        assert!(validate_command("/usr/bin/pi", &[]).is_ok());
+        assert!(
+            validate_command("pi", &[]).is_ok(),
+            "the login shell resolves a name"
+        );
+        assert!(validate_command("bin/pi", &[]).is_err(), "a relative path");
+        assert!(validate_command("", &[]).is_err());
+    }
     use serde_json::json;
 
     /// Decodes a report the way the daemon does, so the wire shape this seam
