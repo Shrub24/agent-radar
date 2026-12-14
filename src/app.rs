@@ -977,25 +977,8 @@ impl App {
         if changed_notice && let Some(note) = &mirror.state.interaction_notice {
             self.set_focus_message(Some(note.clone()));
         }
-        let own_focus = changed_operation
-            && mirror
-                .state
-                .operation
-                .as_ref()
-                .is_some_and(|op| self.settle_focus(op));
-        let own_launch = changed_operation
-            && mirror
-                .state
-                .operation
-                .as_ref()
-                .is_some_and(|op| self.settle_launch(op));
-        // A focus or launch that landed says so by moving the keyboard, not
-        // with a line.
-        if changed_operation && !own_focus && !own_launch {
-            self.note_outcome(
-                mirror.state.operation.as_ref().map(|op| op.status),
-                Instant::now(),
-            );
+        if changed_operation {
+            self.present_outcome(mirror.state.operation.as_ref(), Instant::now());
         }
         if changed_operation && let Some(op) = &mirror.state.operation {
             // The session publishes the effect it dispatched and its answer; this
@@ -1230,6 +1213,23 @@ impl App {
 
     /// Starts the footer's showing of a new outcome: a pending one stays until it
     /// settles, a settled one for its time.
+    /// Settles a changed session outcome against this view's own focus and
+    /// launch, then shows it in the footer. A focus or launch that landed says
+    /// so by moving the keyboard, so it clears the line its pending answer
+    /// put up rather than leaving that line up for good.
+    fn present_outcome(
+        &mut self,
+        outcome: Option<&crate::control_plane::public_contracts::ui_session::CommandOutcome>,
+        now: Instant,
+    ) {
+        let own_focus = outcome.is_some_and(|op| self.settle_focus(op));
+        let own_launch = outcome.is_some_and(|op| self.settle_launch(op));
+        let status = (!own_focus && !own_launch)
+            .then(|| outcome.map(|op| op.status))
+            .flatten();
+        self.note_outcome(status, now);
+    }
+
     fn note_outcome(
         &mut self,
         status: Option<crate::control_plane::public_contracts::ui_session::CommandStatus>,
@@ -2726,6 +2726,46 @@ mod tests {
         app.note_outcome(Some(CommandStatus::Admitted), now);
         assert!(!app.expire_messages(now + FOCUS_MESSAGE_TTL * 10));
         assert_eq!(app.outcome_line, OutcomeLine::Pending);
+    }
+
+    #[test]
+    fn a_landed_focus_or_launch_clears_the_line_its_pending_answer_put_up() {
+        use crate::control_plane::public_contracts::ui_session::{CommandOutcome, CommandStatus};
+        let now = Instant::now();
+        let mut app = app_with_fixture();
+        app.focus_command_id = Some("focus".to_owned());
+        app.present_outcome(
+            Some(&CommandOutcome::new("focus", CommandStatus::Admitted)),
+            now,
+        );
+        assert_eq!(app.outcome_line, OutcomeLine::Pending);
+        app.present_outcome(
+            Some(&CommandOutcome::new("focus", CommandStatus::Completed)),
+            now,
+        );
+        assert_eq!(app.outcome_line, OutcomeLine::Hidden, "a landed focus");
+
+        app.launch_command_id = Some("launch".to_owned());
+        app.present_outcome(
+            Some(&CommandOutcome::new("launch", CommandStatus::Admitted)),
+            now,
+        );
+        assert_eq!(app.outcome_line, OutcomeLine::Pending);
+        app.present_outcome(
+            Some(&CommandOutcome::new("launch", CommandStatus::Completed)),
+            now,
+        );
+        assert_eq!(app.outcome_line, OutcomeLine::Hidden, "a landed launch");
+
+        app.present_outcome(
+            Some(&CommandOutcome::new("other", CommandStatus::Completed)),
+            now,
+        );
+        assert_ne!(
+            app.outcome_line,
+            OutcomeLine::Hidden,
+            "another answer is shown"
+        );
     }
 
     const MANAGED_OWNER: &str = "01a10c77-8a6b-7035-8a0e-b1fa607bb507";
