@@ -2,6 +2,10 @@
 
 Radar is alpha: breaking changes are expected and bump the minor version. The wire revision (`radar --version` prints it) is the compatibility contract with pi-radar; the version is for people.
 
+## Unreleased
+
+- A background task's row reads what it is for, as its starter put it (the agent's intent or the task's title), instead of its command; the details still show the command and directory. Needs a pi-bash-processes that publishes `title`.
+
 ## Radar 0.15.1
 
 - The sidebar shows the filter on its own footer line while one narrows the tree, kept or being typed. It had no title to carry it, so a filtered sidebar looked like an empty fleet.

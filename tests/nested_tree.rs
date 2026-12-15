@@ -245,6 +245,7 @@ fn location(pane_id: &str) -> Location {
 /// A task with only the two required fields; each test fills what it needs.
 fn task(id: &str, state: TaskState) -> Task {
     Task {
+        title: None,
         id: id.into(),
         state,
         command: None,
@@ -1105,6 +1106,24 @@ fn a_task_row_shows_its_command_phase_age_and_program_mark() {
     assert!(review_row.contains("bg-2 · review"), "{review_row:?}");
     assert!(!review_row.contains('~'), "{review_row:?}");
     assert!(!review_row.contains("ago"), "{review_row:?}");
+}
+
+#[test]
+fn a_task_row_reads_what_its_starter_said_it_is_for() {
+    let state = fleet(&[Agent::new("wH:p1").session(session('1'))]);
+    let mut app = app_with_tasks(&state);
+    app.toggle_history();
+    let mut titled = task("bg-1", TaskState::Running);
+    titled.title = Some("Run the release gate".into());
+    titled.command = Some("cargo test --locked".into());
+    publish(&mut app, session('1'), None, vec![titled]);
+
+    let screen = lines_at(&state, &app, 120, 12, 0);
+    let row = row_of(&screen, "Run the release gate");
+    assert!(
+        !row.contains("cargo test"),
+        "the purpose replaces the command: {row:?}"
+    );
 }
 
 #[test]

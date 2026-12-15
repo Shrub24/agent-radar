@@ -170,13 +170,13 @@ impl TreeRow {
             RowKind::Agent(agent) => &agent.title,
             RowKind::Pane(pane) => &pane.title,
             RowKind::Lifecycle(lifecycle) => &lifecycle.title,
-            // A task's label is its published command where there is one and
-            // its id otherwise: the id is the identity, the command is what a
-            // human recognises.
+            // A task's label says what it is for where its starter said so,
+            // then what it runs, then its id: the id is the identity, the
+            // purpose is what a human scans a list for.
             RowKind::Task(task) => task
                 .published
                 .as_ref()
-                .and_then(|published| published.command.as_deref())
+                .and_then(|published| published.title.as_deref().or(published.command.as_deref()))
                 .unwrap_or(&task.id.id),
         }
     }

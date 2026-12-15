@@ -48,6 +48,9 @@ impl From<TaskState> for String {
 pub struct Task {
     pub id: String,
     pub state: TaskState,
+    /// What the task is for, in the words of whoever started it: the agent's
+    /// stated intent or the task's own title. Sensitive, as `command`.
+    pub title: Option<String>,
     /// Sensitive: written only to the terminal, never to a file or a log.
     pub command: Option<String>,
     /// Sensitive, as `command`.

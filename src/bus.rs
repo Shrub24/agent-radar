@@ -163,6 +163,7 @@ struct TasksWire {
 struct TaskWire {
     id: String,
     state: String,
+    title: Option<String>,
     command: Option<String>,
     cwd: Option<String>,
     pid: Option<u32>,
@@ -182,6 +183,7 @@ impl From<TaskWire> for Task {
                 "review" => TaskState::Review,
                 _ => TaskState::Unknown(wire.state),
             },
+            title: wire.title,
             command: wire.command,
             cwd: wire.cwd,
             pid: wire.pid,
@@ -332,10 +334,11 @@ mod tests {
         assert!(
             tasks
                 .iter()
-                .any(|task| task.command.is_some() && task.cwd.is_some())
+                .any(|task| task.title.is_some() && task.command.is_some() && task.cwd.is_some())
         );
         // Every optional field absent is not the same as a zero value.
-        assert!(tasks.iter().any(|task| task.command.is_none()
+        assert!(tasks.iter().any(|task| task.title.is_none()
+            && task.command.is_none()
             && task.cwd.is_none()
             && task.pid.is_none()
             && task.started_at.is_none()
@@ -480,7 +483,7 @@ mod tests {
 
     #[test]
     fn every_optional_field_decodes_when_published() {
-        let line = br#"{"type":"tasks","tasks":[{"id":"bg-9","state":"review","command":"nix build .#radar","cwd":"/home/x/proj","pid":9001,"started_at":10,"last_output_at":20,"output_bytes":30,"exit_code":130}]}"#;
+        let line = br#"{"type":"tasks","tasks":[{"id":"bg-9","state":"review","title":"Build Radar","command":"nix build .#radar","cwd":"/home/x/proj","pid":9001,"started_at":10,"last_output_at":20,"output_bytes":30,"exit_code":130}]}"#;
         let Some(Message::Tasks(tasks)) = decode_line(line).expect("a complete task decodes")
         else {
             panic!("expected a tasks message");
@@ -489,6 +492,7 @@ mod tests {
         let task = &tasks[0];
         assert_eq!(task.id, "bg-9");
         assert_eq!(task.state, TaskState::Review);
+        assert_eq!(task.title.as_deref(), Some("Build Radar"));
         assert_eq!(task.command.as_deref(), Some("nix build .#radar"));
         assert_eq!(task.cwd.as_deref(), Some("/home/x/proj"));
         assert_eq!(task.pid, Some(9001));

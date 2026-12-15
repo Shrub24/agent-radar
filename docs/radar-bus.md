@@ -1,7 +1,7 @@
 # Background-task publisher bridge
 
 The publisher protocol carries the detail behind `pi_bg_*` task tokens: task id,
-state, command, working directory, process id, output activity and exit code.
+state, title, command, working directory, process id, output activity and exit code.
 `pi-bash-processes` is the current publisher. This is an advisory snapshot feed,
 not a control channel: Radar sends no acknowledgement or command, and reading a
 task does not consume its output. `pi-bg get` remains the way to retrieve a
@@ -75,8 +75,8 @@ There are no deltas. An empty list means no unresolved tasks; a disconnect means
 there is no current publisher and removes the volatile session detail. Neither
 case proves that an underlying process exited.
 
-Each task has a required publisher `id` and `state`, and optional `command`,
-`cwd`, `pid`, `started_at`, `last_output_at`, `output_bytes` and `exit_code`.
+Each task has a required publisher `id` and `state`, and optional `title`,
+`command`, `cwd`, `pid`, `started_at`, `last_output_at`, `output_bytes` and `exit_code`.
 Optional fields are omitted when absent. `state` values currently used are:
 
 - `running` — the process is alive.
@@ -99,7 +99,9 @@ falls back to `pane`, aliases or process identity. Unmatched task sessions
 remain task detail, not fabricated agent rows. The revision is a snapshot
 version, not a durable cursor and not comparable across daemon restarts.
 
-`command` and `cwd` are held in daemon memory and shown as ordinary same-user
+`title` is what the task is for, in its starter's words; a row shows it in
+place of the command, which the details keep. `title`, `command` and `cwd` are
+held in daemon memory and shown as ordinary same-user
 display data. They are not written to a file, configuration, log or durable
 lifecycle event. No output path is sent or opened by Radar.
 
@@ -110,7 +112,8 @@ lifecycle event. No output path is sent or opened by Radar.
 2. Send a full `tasks` list after changes, including an explicit empty list when
    the last unresolved task goes away. Throttle continuously changing output
    counters to about once per second while publishing state changes promptly.
-3. Send bounded `command` and `cwd` strings on each task when available; do not
+3. Send bounded `title`, `command` and `cwd` strings on each task when
+   available, omitting a title that only repeats the command; do not
    send an output-file path.
 4. Check the socket directory before connecting. Treat connection refusal as
    the daemon being unavailable, not as evidence that a task finished.

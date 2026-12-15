@@ -150,6 +150,7 @@ fn fleet(agents: &[(&str, Option<&str>, Option<u32>)]) -> ObservationState {
 /// A task with only the two required fields; each test fills what it needs.
 fn task(id: &str, state: TaskState) -> Task {
     Task {
+        title: None,
         id: id.into(),
         state,
         command: None,

@@ -33,6 +33,7 @@ fn task_projection_removes_a_session_when_its_connection_ends() {
     state.apply(TaskEvent::Tasks {
         session: "pi-session-a".to_string(),
         tasks: vec![Task {
+            title: None,
             id: "task-1".to_string(),
             state: TaskState::Running,
             command: Some("sleep".to_string()),
