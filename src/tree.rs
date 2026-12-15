@@ -748,7 +748,7 @@ fn execution_row(
                 .placement
                 .as_ref()
                 .and_then(|placement| placement.pane())
-                .map(|pane| format!("pane {pane}"))
+                .map(|pane| format!("pane {}", crate::title::pane_handle(pane)))
         })
         .unwrap_or_else(|| format!("execution {}", &execution.registration_id.as_str()[..8]));
     let where_ = occupied

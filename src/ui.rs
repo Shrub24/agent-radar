@@ -890,13 +890,35 @@ fn footer(app: &App, width: usize, focus: &Focus) -> Vec<Line<'static>> {
     if !action_lines.is_empty() {
         return action_lines;
     }
+    // The sidebar has no title to carry the filter, so it gets a line of its own
+    // whenever one narrows the tree: an unseen filter reads as an empty fleet.
+    let filter_line = (app.is_sidebar()
+        && (app.is_filter_editing() || !app.filter_query().is_empty()))
+    .then(|| {
+        let cursor = if app.is_filter_editing() { "▏" } else { "" };
+        Line::from(vec![
+            Span::styled("filter ", Style::new().fg(theme::palette().muted)),
+            Span::styled(
+                elide(
+                    &format!("{}{cursor}", sanitize(app.filter_query())),
+                    width.saturating_sub(7),
+                ),
+                Style::new()
+                    .fg(theme::palette().retained)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])
+    });
     if app.is_filter_editing() {
         let pairs = vec![
             ("type", "filter".to_string()),
             ("Enter", "keep".to_string()),
             ("Esc", "clear".to_string()),
         ];
-        return wrap_hints(&pairs, width);
+        return filter_line
+            .into_iter()
+            .chain(wrap_hints(&pairs, width))
+            .collect();
     }
     if app.is_sidebar() {
         let words = focus.words(app);
@@ -906,6 +928,7 @@ fn footer(app: &App, width: usize, focus: &Focus) -> Vec<Line<'static>> {
                 Style::new().fg(theme::palette().muted),
             ))
         });
+        let note = filter_line.into_iter().chain(note);
         let pairs = vec![
             ("j/k", String::new()),
             ("Enter", "focus".to_string()),
@@ -915,7 +938,7 @@ fn footer(app: &App, width: usize, focus: &Focus) -> Vec<Line<'static>> {
             ("B", "hide".to_string()),
         ];
         let hints = wrap_hints(&pairs, width);
-        return note.into_iter().chain(hints).collect();
+        return note.chain(hints).collect();
     }
     // The panel that has the keyboard says so by naming its own keys: the
     // details answer to a different set from the tree, and a reader who has just
@@ -1405,7 +1428,10 @@ fn row_item(row: &VisibleRow<'_>, tick: usize, ink: RowInk, marks: Marks) -> Lis
                 if title == id {
                     // An untitled pane reports its own id as the title; nothing
                     // else is left to name it by.
-                    spans.push(Span::styled(format!("pane {id}"), Style::new().fg(ink)));
+                    spans.push(Span::styled(
+                        format!("pane {}", crate::title::pane_handle(&id)),
+                        Style::new().fg(ink),
+                    ));
                 } else {
                     flex = Some(spans.len());
                     spans.push(Span::styled(title, Style::new().fg(ink)));
@@ -2606,6 +2632,36 @@ mod tests {
             },
         );
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn the_sidebar_shows_a_filter_that_narrows_it_while_editing_and_after() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let state = fixture_state();
+        let mut app = App::sidebar();
+        app.refresh(&state);
+        app.note_width(30);
+        let press = |app: &mut App, code| {
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        };
+        assert!(!render_text(&state, &app, 30, 20).contains("filter zz"));
+
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Char('z'));
+        press(&mut app, KeyCode::Char('z'));
+        let editing = render_text(&state, &app, 30, 20);
+        assert!(editing.contains("filter zz"), "{editing}");
+
+        press(&mut app, KeyCode::Enter);
+        let kept = render_text(&state, &app, 30, 20);
+        assert!(
+            kept.contains("filter zz"),
+            "a kept filter stays shown:\n{kept}"
+        );
+
+        press(&mut app, KeyCode::Char('/'));
+        press(&mut app, KeyCode::Esc);
+        assert!(!render_text(&state, &app, 30, 20).contains("filter zz"));
     }
 
     #[test]

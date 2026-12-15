@@ -111,6 +111,16 @@ pub fn session_vendor(text: &str) -> Option<&'static str> {
     theme::logo(session_provider(text))
 }
 
+/// A pane's own handle within its server, as tmux names it (`%6`): the adapter
+/// and server in `tmux:radar:%6` say nothing a reader of one fleet needs.
+pub fn pane_handle(pane_id: &str) -> &str {
+    pane_id
+        .rsplit(':')
+        .next()
+        .filter(|tail| !tail.is_empty())
+        .unwrap_or(pane_id)
+}
+
 /// What a pane row should show.
 ///
 /// A pane's own label wins while it names something — `nvim sidebar` is a name
@@ -302,6 +312,13 @@ mod tests {
         );
         assert_eq!(display("[ ] keep", None), "[ ] keep");
         assert_eq!(display("[words] keep", None), "[words] keep");
+    }
+
+    #[test]
+    fn a_pane_is_named_by_its_own_handle_not_its_server() {
+        assert_eq!(pane_handle("tmux:radar:%6"), "%6");
+        assert_eq!(pane_handle("%6"), "%6");
+        assert_eq!(pane_handle("tmux:radar:"), "tmux:radar:");
     }
 
     #[test]

@@ -2,6 +2,11 @@
 
 Radar is alpha: breaking changes are expected and bump the minor version. The wire revision (`radar --version` prints it) is the compatibility contract with pi-radar; the version is for people.
 
+## Radar 0.15.1
+
+- The sidebar shows the filter on its own footer line while one narrows the tree, kept or being typed. It had no title to carry it, so a filtered sidebar looked like an empty fleet.
+- A pane with nothing else to name it reads `pane %6`, its tmux handle, instead of `pane tmux:radar:%6`.
+
 ## Radar 0.15.0
 
 - `radar act <launch|add-tab|restart|reload|close>` runs a sidebar command on the pane the terminal is focused on, submitting the same shared command through the UI session as the sidebar's key. A refused target prints the reason and exits non-zero. Confirmations are presented by the attached sidebar; with no presenter attached the command refuses and changes nothing.
