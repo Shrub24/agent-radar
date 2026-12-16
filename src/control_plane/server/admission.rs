@@ -31,12 +31,11 @@ pub(super) fn execute_unsupported(
         Ok(None) => {}
         Err(error) => return Err(Refusal::new(Code::Internal, error)),
     }
-    match core.store.unresolved(target.as_deref(), now) {
+    match core.store.unresolved(target.as_deref(), now, |record| {
+        crate::control_plane::reconcile::unknown_is_settled(&core.registry, record)
+    }) {
         Ok(Some(held)) => {
-            let message = format!(
-                "request for this target is already in flight as {}",
-                held.id
-            );
+            let message = held_message("request", &held);
             let record = RequestRecord::new(
                 &request.id,
                 operation.as_str(),
@@ -305,7 +304,9 @@ pub(super) fn admit(
                 requester,
             )));
         }
-        let held = match core.store.unresolved(target, now) {
+        let held = match core.store.unresolved(target, now, |record| {
+            crate::control_plane::reconcile::unknown_is_settled(&core.registry, record)
+        }) {
             Ok(held) => held,
             Err(error) => {
                 return Admission::Answered(Box::new(Err(Refusal::new(Code::Internal, error))));
@@ -341,10 +342,7 @@ pub(super) fn admit(
         (held, backend, Arc::clone(&core.stopping))
     };
     if let Some(held) = held {
-        let message = format!(
-            "{method} for this target is already in flight as {}",
-            held.id
-        );
+        let message = held_message(method, &held);
         let record = RequestRecord::new(
             &request.id,
             method,
@@ -442,5 +440,22 @@ pub(super) fn execute_command(
                 Err(reply) => *reply,
             }
         }
+    }
+}
+
+/// Why `held` keeps a new operation off its target: one still running, or one
+/// whose outcome is unknown and stays so until evidence settles it or an
+/// operator abandons it.
+fn held_message(method: &str, held: &RequestRecord) -> String {
+    if held.state == crate::control_plane::store::RecordState::Completed {
+        format!(
+            "{method} is blocked: an earlier {} `{}` ended with an unknown outcome; once you have checked what it did, clear it with `radar lifecycle abandon {}`",
+            held.method, held.id, held.id
+        )
+    } else {
+        format!(
+            "{method} for this target is already in flight as {}",
+            held.id
+        )
     }
 }

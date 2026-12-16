@@ -1270,8 +1270,8 @@ fn an_uncertain_report_stays_unknown_and_suppresses_the_target() {
         conflicting["error"]["message"]
             .as_str()
             .expect("the message")
-            .contains("in flight"),
-        "{conflicting}"
+            .contains(&id),
+        "the refusal names the record holding the target: {conflicting}"
     );
     assert_eq!(backend.reports_seen(), 1);
     daemon.stop();
@@ -4618,7 +4618,7 @@ fn corrupt_or_unsafe_record_files_fail_closed_for_reads_and_suppression() {
     );
     assert!(
         store
-            .unresolved(Some("pane:1"), now_ms())
+            .unresolved(Some("pane:1"), now_ms(), |_| false)
             .expect_err("suppression fails closed")
             .contains("not a record")
     );
@@ -4643,7 +4643,7 @@ fn corrupt_or_unsafe_record_files_fail_closed_for_reads_and_suppression() {
     );
     assert!(
         store
-            .unresolved(Some("pane:1"), now_ms())
+            .unresolved(Some("pane:1"), now_ms(), |_| false)
             .expect_err("symlink blocks suppression")
             .contains("regular file")
     );

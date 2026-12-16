@@ -2,9 +2,10 @@
 
 Radar is alpha: breaking changes are expected and bump the minor version. The wire revision (`radar --version` prints it) is the compatibility contract with pi-radar; the version is for people.
 
-## Unreleased
+## Radar 0.15.2
 
 - `r` no longer fails with "previous process exit is not verified" when the agent exits promptly. Radar checked the agent's scope once, the instant the agent exited, while the supervisor was still reporting how it ended; it then escalated, and the manager had already collected the empty scope, so the kill answered "not loaded" and the restart withheld its relaunch. Radar now waits out the graceful window for the scope to empty, and judges an escalation by whether the group is gone rather than by the kill request.
+- A restart, stop or cancel whose outcome was recorded as unknown no longer holds its agent once the records settle it: the execution it addressed has a verified exit and no successor is reserved. The record stays unknown; it only stops refusing new operations. One that still holds is refused as blocked by an unknown outcome, naming `radar lifecycle abandon <id>`, instead of as "already in flight".
 - A restart's reserved successor that was never launched is filed as history, like an ended execution, instead of standing as a `revoked` row.
 - A background task's row reads what it is for, as its starter put it (the agent's intent or the task's title), instead of its command; the details still show the command and directory. Needs a pi-bash-processes that publishes `title`.
 

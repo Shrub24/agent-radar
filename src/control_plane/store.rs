@@ -1024,20 +1024,24 @@ impl Store {
     /// An abandoned record does not suppress anything: an operator ended its
     /// recovery obligation. It stays unresolved in every read — its effect is
     /// still unestablished — but it no longer holds its target.
+    /// `settled` names an unknown outcome that current evidence has since
+    /// settled; such a record stays unknown but no longer holds its target.
     pub fn unresolved(
         &self,
         target: Option<&str>,
         now_ms: i64,
+        settled: impl Fn(&RequestRecord) -> bool,
     ) -> Result<Option<RequestRecord>, String> {
         let held = self.recent(usize::MAX)?;
         Ok(held.into_iter().find(|record| {
             record.target.as_deref() == target
                 && !record.is_abandoned()
                 && !changes_nothing(&record.method)
-                && matches!(
-                    record.derive(now_ms),
-                    Derived::Pending | Derived::Unknown | Derived::Settled(RequestOutcome::Unknown)
-                )
+                && match record.derive(now_ms) {
+                    Derived::Pending | Derived::Unknown => true,
+                    Derived::Settled(RequestOutcome::Unknown) => !settled(record),
+                    _ => false,
+                }
         }))
     }
 
@@ -1454,7 +1458,7 @@ mod tests {
         store.write(&held.claim().start()).expect("start");
         assert!(
             store
-                .unresolved(Some("pane:9"), 1)
+                .unresolved(Some("pane:9"), 1, |_| false)
                 .expect("lookup")
                 .is_some()
         );
@@ -1467,7 +1471,7 @@ mod tests {
         // Only the administrative block is gone, so the target is free again.
         assert!(
             store
-                .unresolved(Some("pane:9"), 3)
+                .unresolved(Some("pane:9"), 3, |_| false)
                 .expect("lookup")
                 .is_none()
         );
@@ -1745,7 +1749,7 @@ mod tests {
         store.create(&focus).expect("a create");
         assert!(
             store
-                .unresolved(Some("ws:1"), 2_000)
+                .unresolved(Some("ws:1"), 2_000, |_| false)
                 .expect("a search")
                 .is_none(),
             "a focus that came to unknown blocked a later creation"
@@ -1757,7 +1761,7 @@ mod tests {
         store.create(&close).expect("a create");
         assert!(
             store
-                .unresolved(Some("ws:2"), 2_000)
+                .unresolved(Some("ws:2"), 2_000, |_| false)
                 .expect("a search")
                 .is_some()
         );
@@ -1773,13 +1777,13 @@ mod tests {
         store.write(&pending).expect("a write");
         assert!(
             store
-                .unresolved(Some("pane:1"), 1_100)
+                .unresolved(Some("pane:1"), 1_100, |_| false)
                 .expect("a search")
                 .is_some()
         );
         assert!(
             store
-                .unresolved(Some("pane:2"), 1_100)
+                .unresolved(Some("pane:2"), 1_100, |_| false)
                 .expect("a search")
                 .is_none()
         );
@@ -1787,21 +1791,26 @@ mod tests {
         // same target just because it has a different method name.
         assert!(
             store
-                .unresolved(Some("pane:1"), 1_100)
+                .unresolved(Some("pane:1"), 1_100, |_| false)
                 .expect("a search")
                 .is_some()
         );
-        assert!(store.unresolved(None, 1_100).expect("a search").is_none());
         assert!(
             store
-                .unresolved(Some("pane:1"), 40_000)
+                .unresolved(None, 1_100, |_| false)
+                .expect("a search")
+                .is_none()
+        );
+        assert!(
+            store
+                .unresolved(Some("pane:1"), 40_000, |_| false)
                 .expect("a search")
                 .is_none()
         );
         store.write(&pending.claim()).expect("a write");
         assert!(
             store
-                .unresolved(Some("pane:1"), 40_000)
+                .unresolved(Some("pane:1"), 40_000, |_| false)
                 .expect("a search")
                 .is_some()
         );

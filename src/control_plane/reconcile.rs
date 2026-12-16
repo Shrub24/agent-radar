@@ -144,6 +144,41 @@ pub fn unresolved(
     })
 }
 
+/// Whether a lifecycle operation recorded with an unknown outcome has since
+/// been settled by the records alone: the execution it addressed has a verified
+/// exit (or was revoked before any process was released), and its subject holds
+/// no successor reservation. The outcome stays unknown, since the record is
+/// never rewritten, but nothing about it can collide with a new operation.
+///
+/// Reads only recorded facts and dispatches nothing. Any record it cannot read
+/// keeps its target held.
+pub fn unknown_is_settled(registry: &Registry, record: &RequestRecord) -> bool {
+    if !matches!(
+        record.method.as_str(),
+        "lifecycle.cancel" | "lifecycle.stop" | "lifecycle.restart"
+    ) {
+        return false;
+    }
+    let addressed = record
+        .params
+        .as_ref()
+        .and_then(|params| params.pointer("/request/claim_id"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(crate::identity::ClaimId::parse);
+    let Some(claim) =
+        addressed.and_then(|claim| lifecycle::read_claim(registry, &claim).ok().flatten())
+    else {
+        return false;
+    };
+    let ended = claim.process.exited_at.is_some()
+        || (claim.process.state == State::Revoked && claim.process.identity.is_none());
+    ended
+        && matches!(
+            lifecycle::reserved_claim(registry, &claim.subject_id),
+            Ok(None)
+        )
+}
+
 fn push(into: &mut Vec<Unresolved>, omitted: &mut usize, item: Unresolved) {
     if into.len() < MAX_REPORTED {
         into.push(item);

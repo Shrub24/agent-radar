@@ -6623,6 +6623,103 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_stop_holds_its_subject_until_the_records_settle_it() {
+        use crate::control_plane::reconcile::unknown_is_settled;
+        use crate::control_plane::store::{RequestRecord, Settlement};
+        let scratch = Scratch::new("unknown-settled");
+        let registry = scratch.registry();
+        let execution = create_with_intent(
+            &registry,
+            &random_uuid(),
+            launch(),
+            None,
+            None,
+            ManagedMetadata::default(),
+            1,
+        )
+        .expect("an execution")
+        .registration_id;
+        let claim_id = enroll_subject(
+            &registry,
+            &ClaimId::random(),
+            &execution,
+            &ProcessIdentity {
+                pid: 41,
+                boot_id: "test-boot".into(),
+                start_ticks: 1,
+            },
+            &random_uuid(),
+            launch(),
+            2,
+        )
+        .expect("the session presents");
+        let subject = read_claim(&registry, &claim_id)
+            .expect("read")
+            .expect("claim")
+            .subject_id;
+        let restart = |id: &str, params: Option<serde_json::Value>| {
+            let record = RequestRecord::new(
+                id,
+                "lifecycle.restart",
+                None,
+                Some(subject.as_str().to_string()),
+                1,
+            );
+            params
+                .map_or(record.clone(), |params| record.with_params(params))
+                .complete(Settlement::backend_unknown("exit not verified"), 2)
+        };
+        let unknown = restart(
+            "00000000-0000-4000-8000-0000000000d1",
+            Some(serde_json::json!({"request": {
+                "claim_id": claim_id.as_str(),
+                "subject_id": subject.as_str(),
+            }})),
+        );
+
+        assert!(
+            !unknown_is_settled(&registry, &unknown),
+            "the process it addressed has no recorded exit"
+        );
+        let process = read_process(&registry, &execution)
+            .expect("read")
+            .expect("execution");
+        record_exit(&registry, &process, 3).expect("the exit is verified");
+        assert!(
+            unknown_is_settled(&registry, &unknown),
+            "its exit is verified and no successor is reserved"
+        );
+
+        create_with_intent(
+            &registry,
+            &random_uuid(),
+            launch(),
+            None,
+            Some((
+                subject.clone(),
+                current_attachment(&registry, &subject)
+                    .expect("read")
+                    .expect("an attachment")
+                    .claim_id,
+            )),
+            ManagedMetadata::default(),
+            4,
+        )
+        .expect("a successor is reserved");
+        assert!(
+            !unknown_is_settled(&registry, &unknown),
+            "a successor still reserved for the subject could collide"
+        );
+        assert!(
+            !unknown_is_settled(
+                &registry,
+                &restart("00000000-0000-4000-8000-0000000000d2", None)
+            ),
+            "a record naming no claim stays held"
+        );
+    }
+
+    #[test]
     fn a_scope_that_ends_on_its_own_after_its_program_is_waited_for_not_escalated() {
         let until = std::time::Instant::now() + Duration::from_secs(1);
         // The supervisor is still reporting for two reads, then the scope is
