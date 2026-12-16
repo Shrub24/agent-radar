@@ -279,9 +279,13 @@ pub struct LifecycleRow {
 }
 
 impl LifecycleRow {
-    /// Its process is recorded as ended.
+    /// Its process is recorded as ended, or it was revoked before it ran: a
+    /// restart's reserved successor whose launch was withheld never runs.
     pub fn history(&self) -> bool {
-        self.execution.phase == crate::model::ExecutionPhase::Ended
+        matches!(
+            self.execution.phase,
+            crate::model::ExecutionPhase::Ended | crate::model::ExecutionPhase::Revoked
+        )
     }
 
     /// Launched but not attached yet.
@@ -2447,5 +2451,44 @@ mod tests {
             !rows.iter().any(|(_, id, _)| matches!(id, RowId::Pane(_))),
             "no pane is invented for an execution no pane reported"
         );
+
+        // A restart's reserved successor is revoked when its launch is withheld.
+        // It carries the subject it was reserved for, so it is listed, but it
+        // never ran: it is history, as an ended execution is, not a live row.
+        let withheld = LifecycleRow {
+            execution: crate::model::ExecutionObservation {
+                subject_id: attached.subject_id.clone(),
+                session: attached.session.clone(),
+                ..revoked_template()
+            },
+            title: String::new(),
+            pane_id: None,
+        };
+        assert!(withheld.history(), "a withheld successor is history");
+        let live = LifecycleRow {
+            execution: attached,
+            title: String::new(),
+            pane_id: None,
+        };
+        assert!(!live.history());
+    }
+
+    fn revoked_template() -> crate::model::ExecutionObservation {
+        crate::model::ExecutionObservation {
+            registration_id: crate::identity::RegistrationId::parse(
+                "00000000-0000-4000-8000-0000000000c1",
+            )
+            .expect("a registration id"),
+            phase: crate::model::ExecutionPhase::Revoked,
+            origin: crate::model::ExecutionOrigin::Spawned,
+            placement: None,
+            subject_id: None,
+            claim_id: None,
+            reserved_claim_id: None,
+            process: None,
+            bound_registration_id: None,
+            session: None,
+            failed_intent: None,
+        }
     }
 }

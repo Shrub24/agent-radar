@@ -2815,13 +2815,42 @@ struct Escalated {
 /// its own identity but held in an unreadable scope has no group to kill, and
 /// killing by name pattern would reach work Radar never claimed.
 fn escalate(scope: &crate::managed_scope::VerifiedScope, shutdown: &Shutdown) -> Escalated {
-    if let Err(error) = escalate_scopes(&[scope], shutdown) {
-        return Escalated {
+    let dispatch = escalate_scopes(&[scope], shutdown).err();
+    settle_escalation(await_escalation(scope, shutdown), dispatch)
+}
+
+/// The group is the evidence, not the kill request: a scope that empties and is
+/// collected before the manager is asked answers the kill with "not loaded", and
+/// that is the group having ended, not an escalation that failed.
+fn settle_escalation(escalated: Escalated, dispatch: Option<String>) -> Escalated {
+    match dispatch {
+        Some(error) if !escalated.emptied => Escalated {
             emptied: false,
             failure: Some(format!("scope escalation failed: {error}")),
-        };
+        },
+        _ => escalated,
     }
-    await_escalation(scope, shutdown)
+}
+
+/// Whether a scope whose main process has exited empties by `until`.
+///
+/// The rest of a scope ends on its own after the program it holds: the
+/// supervisor reports the completion and exits, so one read the instant the
+/// program exits sees it still there, and escalating over it would kill the
+/// supervisor mid-report and race the manager collecting the empty scope.
+fn empties_by(
+    mut remaining: impl FnMut() -> Result<Vec<String>, String>,
+    until: std::time::Instant,
+) -> Result<bool, String> {
+    loop {
+        if remaining()?.is_empty() {
+            return Ok(true);
+        }
+        if std::time::Instant::now() >= until {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn escalate_scopes(
@@ -2885,11 +2914,11 @@ fn await_end(
 ) -> Result<(Exit, bool), String> {
     let exited = descriptor
         .is_none_or(|descriptor| process_control::exited_within(descriptor, shutdown.graceful()));
-    let survivors = match scope {
-        Some(scope) => scope.remaining()?,
-        None => Vec::new(),
+    let emptied = match scope {
+        Some(scope) => exited && empties_by(|| scope.remaining(), shutdown.graceful_until)?,
+        None => true,
     };
-    if exited && survivors.is_empty() {
+    if exited && emptied {
         record_exit(registry, process, now_ms)?;
         return Ok((Exit::Exited, false));
     }
@@ -3165,9 +3194,11 @@ pub fn cancel_many(
         let gone = descriptor.as_ref().is_none_or(|descriptor| {
             process_control::exited_within(descriptor, shutdown.graceful())
         });
-        let empty = scope.as_ref().map_or(Ok(true), |scope| {
-            scope.remaining().map(|left| left.is_empty())
-        });
+        let empty = match scope.as_ref() {
+            Some(scope) if gone => empties_by(|| scope.remaining(), shutdown.graceful_until),
+            Some(scope) => scope.remaining().map(|left| left.is_empty()),
+            None => Ok(true),
+        };
         match empty {
             Ok(true) if gone => match record_exit_of_registration(registry, target, now_ms) {
                 Ok(()) => ended.push(ended_execution(target, Exit::Exited)),
@@ -6588,6 +6619,54 @@ mod tests {
             ended.completion.as_ref().and_then(|done| done.signal),
             Some(15),
             "the report carries the status that arrived after the exit"
+        );
+    }
+
+    #[test]
+    fn a_scope_that_ends_on_its_own_after_its_program_is_waited_for_not_escalated() {
+        let until = std::time::Instant::now() + Duration::from_secs(1);
+        // The supervisor is still reporting for two reads, then the scope is
+        // empty: that is the group ending on its own.
+        let mut reads = 0;
+        let emptied = empties_by(
+            || {
+                reads += 1;
+                Ok(if reads < 3 {
+                    vec!["17".into()]
+                } else {
+                    Vec::new()
+                })
+            },
+            until,
+        );
+        assert_eq!(emptied, Ok(true));
+        // A member that outlives the window is a survivor.
+        let past = std::time::Instant::now();
+        assert_eq!(empties_by(|| Ok(vec!["17".into()]), past), Ok(false));
+    }
+
+    #[test]
+    fn an_escalation_is_judged_by_the_group_not_by_the_kill_request() {
+        let gone = || Escalated {
+            emptied: true,
+            failure: None,
+        };
+        // A scope collected before the kill reached the manager answers "not
+        // loaded": the group ended, so the execution exited.
+        let settled = settle_escalation(gone(), Some("Unit x.scope not loaded.".into()));
+        assert!(settled.emptied);
+        assert!(settled.failure.is_none());
+        // A refused kill over a group still holding members is the failure.
+        let held = Escalated {
+            emptied: false,
+            failure: Some("still running: 17".into()),
+        };
+        let settled = settle_escalation(held, Some("access denied".into()));
+        assert!(!settled.emptied);
+        assert!(
+            settled
+                .failure
+                .is_some_and(|failure| failure.contains("access denied"))
         );
     }
 
