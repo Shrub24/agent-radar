@@ -1,0 +1,1142 @@
+{
+ "agents": [
+  {
+   "facts": {
+    "ask": null,
+    "assigned_for": null,
+    "assigned_started_unix_ms": null,
+    "assignment": null,
+    "awaited": [],
+    "background_running": null,
+    "background_started": null,
+    "background_tasks": [],
+    "context_usage": null,
+    "context_window": null,
+    "definition": null,
+    "last_outcome": null,
+    "model": null,
+    "provider": null,
+    "request": null,
+    "role": null,
+    "run": null,
+    "session_name": null,
+    "state": null,
+    "thinking": null,
+    "waiting_reason": null
+   },
+   "location": {
+    "pane_id": "tmux:radar:%4",
+    "tab_id": "tmux:radar:@4",
+    "workspace_id": "tmux:radar:$1"
+   },
+   "registry": {
+    "agent": {
+     "assignment": null,
+     "claim_standing": "released",
+     "context": {
+      "context": {
+       "expires_at": "2026-12-16T03:16:29.216Z",
+       "freshness": "stale",
+       "generation": 1,
+       "incarnation": "a047ab8a-42a1-467f-9294-62ee134dc8f6",
+       "lease_ms": 30000,
+       "received_at": "2026-12-16T03:15:59.216Z",
+       "restored": true,
+       "sequence": 1,
+       "session": "01a175cd-21dc-74ac-815f-16440b484161",
+       "source": "herdsman-pi"
+      },
+      "registration_id": "72a86ca7-6b42-4ede-9574-67a3f17d04d3",
+      "version": 1,
+      "writer": {
+       "generation": 1,
+       "incarnation": "a047ab8a-42a1-467f-9294-62ee134dc8f6",
+       "sequence": 1,
+       "source": "herdsman-pi"
+      }
+     },
+     "execution": {
+      "channel": "execution",
+      "snapshot": {
+       "expires_at": "2026-12-16T03:16:29.320Z",
+       "freshness": "stale",
+       "generation": 1,
+       "incarnation": "a047ab8a-42a1-467f-9294-62ee134dc8f6",
+       "lease_ms": 30000,
+       "observed_at": "2026-12-16T03:15:59.315Z",
+       "received_at": "2026-12-16T03:15:59.320Z",
+       "restored": true,
+       "sequence": 1,
+       "snapshot": {
+        "activity": "idle"
+       },
+       "source": "herdsman-pi"
+      },
+      "version": 1,
+      "writer": {
+       "generation": 1,
+       "incarnation": "a047ab8a-42a1-467f-9294-62ee134dc8f6",
+       "sequence": 1,
+       "source": "herdsman-pi"
+      }
+     },
+     "facts": {
+      "channel": "facts",
+      "snapshot": {
+       "expires_at": "2026-12-16T03:16:29.317Z",
+       "freshness": "stale",
+       "generation": 1,
+       "incarnation": "a047ab8a-42a1-467f-9294-62ee134dc8f6",
+       "lease_ms": 30000,
+       "observed_at": "2026-12-16T03:15:59.311Z",
+       "received_at": "2026-12-16T03:15:59.317Z",
+       "restored": true,
+       "sequence": 1,
+       "snapshot": {
+        "model": "smart",
+        "provider": "route",
+        "session_name": "Preparing Radar 0.15.1 release",
+        "thinking": "medium"
+       },
+       "source": "pi"
+      },
+      "version": 1,
+      "writer": {
+       "generation": 1,
+       "incarnation": "a047ab8a-42a1-467f-9294-62ee134dc8f6",
+       "sequence": 1,
+       "source": "pi"
+      }
+     },
+     "process": {
+      "claim": {
+       "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+       "pid": 3109627,
+       "start_ticks": 11833233
+      }
+     },
+     "registration": {
+      "incarnation": "a047ab8a-42a1-467f-9294-62ee134dc8f6",
+      "launch": {
+       "available": false
+      },
+      "location": {
+       "backend": "tmux",
+       "instance": "radar",
+       "pane": "tmux:radar:%4",
+       "tab": "tmux:radar:@4",
+       "workspace": "tmux:radar:$1"
+      },
+      "process_claimed": true,
+      "registered_at": "2026-12-16T03:15:59.216Z",
+      "registration_id": "72a86ca7-6b42-4ede-9574-67a3f17d04d3",
+      "source": "herdsman-pi",
+      "version": 1
+     },
+     "scoped": true
+    },
+    "binding": {
+     "unjoined": "pane_absent"
+    },
+    "managed": null,
+    "spawn": {
+     "child_incarnation": "a047ab8a-42a1-467f-9294-62ee134dc8f6",
+     "child_source": "herdsman-pi",
+     "parent": "fe15fd97-dfd7-47ed-a16a-bd90d06dd9a6",
+     "registration_id": "72a86ca7-6b42-4ede-9574-67a3f17d04d3",
+     "request_id": "22bcf581-03f0-4248-8349-20e48a29f3a4",
+     "state": "unresolved"
+    }
+   },
+   "session": null,
+   "status": null
+  },
+  {
+   "facts": {
+    "ask": null,
+    "assigned_for": null,
+    "assigned_started_unix_ms": null,
+    "assignment": null,
+    "awaited": [],
+    "background_running": null,
+    "background_started": null,
+    "background_tasks": [],
+    "context_usage": null,
+    "context_window": null,
+    "definition": null,
+    "last_outcome": null,
+    "model": "apex",
+    "provider": "route",
+    "request": null,
+    "role": null,
+    "run": null,
+    "session_name": null,
+    "state": null,
+    "thinking": "medium",
+    "waiting_reason": null
+   },
+   "location": {
+    "pane_id": "tmux:radar:%3",
+    "tab_id": "tmux:radar:@3",
+    "workspace_id": "tmux:radar:$2"
+   },
+   "registry": {
+    "agent": {
+     "assignment": null,
+     "claim_standing": "granted",
+     "context": {
+      "context": {
+       "expires_at": "2026-12-16T19:32:07.634Z",
+       "freshness": "fresh",
+       "generation": 1,
+       "incarnation": "f2fe7268-82be-447e-aa43-53e4098e98c9",
+       "lease_ms": 30000,
+       "received_at": "2026-12-16T19:31:37.634Z",
+       "restored": false,
+       "sequence": 19,
+       "session": "01a10ca2-4eb7-7020-8b1e-7b48a16e66f9",
+       "source": "herdsman-pi"
+      },
+      "registration_id": "b87655be-a55b-479c-b878-eabb20e89aba",
+      "version": 1,
+      "writer": {
+       "generation": 1,
+       "incarnation": "f2fe7268-82be-447e-aa43-53e4098e98c9",
+       "sequence": 19,
+       "source": "herdsman-pi"
+      }
+     },
+     "execution": {
+      "channel": "execution",
+      "snapshot": {
+       "expires_at": "2026-12-16T19:32:04.260Z",
+       "freshness": "fresh",
+       "generation": 1,
+       "incarnation": "f2fe7268-82be-447e-aa43-53e4098e98c9",
+       "lease_ms": 30000,
+       "observed_at": "2026-12-16T19:31:34.254Z",
+       "received_at": "2026-12-16T19:31:34.260Z",
+       "restored": false,
+       "sequence": 13,
+       "snapshot": {
+        "activity": "working",
+        "last_outcome": {
+         "result": "error"
+        }
+       },
+       "source": "herdsman-pi"
+      },
+      "version": 1,
+      "writer": {
+       "generation": 1,
+       "incarnation": "f2fe7268-82be-447e-aa43-53e4098e98c9",
+       "sequence": 13,
+       "source": "herdsman-pi"
+      }
+     },
+     "facts": {
+      "channel": "facts",
+      "snapshot": {
+       "expires_at": "2026-12-16T19:31:49.293Z",
+       "freshness": "fresh",
+       "generation": 1,
+       "incarnation": "f2fe7268-82be-447e-aa43-53e4098e98c9",
+       "lease_ms": 30000,
+       "observed_at": "2026-12-16T19:31:19.290Z",
+       "received_at": "2026-12-16T19:31:19.293Z",
+       "restored": false,
+       "sequence": 11,
+       "snapshot": {
+        "model": "apex",
+        "provider": "route",
+        "thinking": "medium"
+       },
+       "source": "pi"
+      },
+      "version": 1,
+      "writer": {
+       "generation": 1,
+       "incarnation": "f2fe7268-82be-447e-aa43-53e4098e98c9",
+       "sequence": 11,
+       "source": "pi"
+      }
+     },
+     "process": {
+      "claim": {
+       "boot_id": "7d110ee7-2b51-4287-8326-b83d3c60287f",
+       "pid": 8687,
+       "start_ticks": 17832
+      }
+     },
+     "registration": {
+      "incarnation": "f2fe7268-82be-447e-aa43-53e4098e98c9",
+      "launch": {
+       "available": false
+      },
+      "location": {
+       "backend": "tmux",
+       "instance": "radar",
+       "pane": "tmux:radar:%3",
+       "tab": "tmux:radar:@3",
+       "workspace": "tmux:radar:$2"
+      },
+      "process_claimed": true,
+      "registered_at": "2026-12-16T19:27:26.406Z",
+      "registration_id": "b87655be-a55b-479c-b878-eabb20e89aba",
+      "source": "herdsman-pi",
+      "version": 1
+     },
+     "scoped": true
+    },
+    "binding": "joined",
+    "managed": {
+     "child_close": null,
+     "claim_id": "4734d0f9-f9fc-44f6-bac5-b3536ad0b11b",
+     "ended": false,
+     "metadata": {},
+     "process": {
+      "boot_id": "7d110ee7-2b51-4287-8326-b83d3c60287f",
+      "pid": 8687,
+      "start_ticks": 17832
+     },
+     "session": "01a10ca2-4eb7-7020-8b1e-7b48a16e66f9",
+     "state": "bound",
+     "subject_id": "3567f9d5-dcc3-4704-92cf-221a90288cef"
+    },
+    "spawn": null
+   },
+   "session": {
+    "kind": "uuid",
+    "value": "01a10ca2-4eb7-7020-8b1e-7b48a16e66f9"
+   },
+   "status": "working"
+  },
+  {
+   "facts": {
+    "ask": null,
+    "assigned_for": null,
+    "assigned_started_unix_ms": null,
+    "assignment": null,
+    "awaited": [],
+    "background_running": null,
+    "background_started": null,
+    "background_tasks": [],
+    "context_usage": null,
+    "context_window": null,
+    "definition": null,
+    "last_outcome": null,
+    "model": null,
+    "provider": null,
+    "request": null,
+    "role": null,
+    "run": null,
+    "session_name": null,
+    "state": null,
+    "thinking": null,
+    "waiting_reason": null
+   },
+   "location": {
+    "pane_id": "tmux:radar:%1",
+    "tab_id": "tmux:radar:@1",
+    "workspace_id": "tmux:radar:$0"
+   },
+   "registry": {
+    "agent": {
+     "assignment": null,
+     "claim_standing": "released",
+     "context": {
+      "context": {
+       "expires_at": "2026-12-16T17:53:25.144Z",
+       "freshness": "stale",
+       "generation": 1,
+       "incarnation": "17a3a3d8-2a77-4f3b-b28a-c6f3e68f7f4c",
+       "lease_ms": 30000,
+       "received_at": "2026-12-16T17:52:55.144Z",
+       "restored": true,
+       "sequence": 9481,
+       "session": "01a2776c-1115-7189-8c5f-29ec849a411c",
+       "source": "herdsman-pi"
+      },
+      "registration_id": "da9bf831-bb86-4b18-bd10-b662fd9179f0",
+      "version": 1,
+      "writer": {
+       "generation": 1,
+       "incarnation": "17a3a3d8-2a77-4f3b-b28a-c6f3e68f7f4c",
+       "sequence": 9481,
+       "source": "herdsman-pi"
+      }
+     },
+     "execution": {
+      "channel": "execution",
+      "snapshot": {
+       "expires_at": "2026-12-16T17:53:27.735Z",
+       "freshness": "stale",
+       "generation": 1,
+       "incarnation": "17a3a3d8-2a77-4f3b-b28a-c6f3e68f7f4c",
+       "lease_ms": 30000,
+       "observed_at": "2026-12-16T17:52:57.733Z",
+       "received_at": "2026-12-16T17:52:57.735Z",
+       "restored": true,
+       "sequence": 4790,
+       "snapshot": {
+        "activity": "idle"
+       },
+       "source": "herdsman-pi"
+      },
+      "version": 1,
+      "writer": {
+       "generation": 1,
+       "incarnation": "17a3a3d8-2a77-4f3b-b28a-c6f3e68f7f4c",
+       "sequence": 4790,
+       "source": "herdsman-pi"
+      }
+     },
+     "facts": {
+      "channel": "facts",
+      "snapshot": {
+       "expires_at": "2026-12-16T17:53:27.728Z",
+       "freshness": "stale",
+       "generation": 1,
+       "incarnation": "17a3a3d8-2a77-4f3b-b28a-c6f3e68f7f4c",
+       "lease_ms": 30000,
+       "observed_at": "2026-12-16T17:52:57.726Z",
+       "received_at": "2026-12-16T17:52:57.728Z",
+       "restored": true,
+       "sequence": 4790,
+       "snapshot": {
+        "model": "coder",
+        "provider": "route",
+        "thinking": "medium"
+       },
+       "source": "pi"
+      },
+      "version": 1,
+      "writer": {
+       "generation": 1,
+       "incarnation": "17a3a3d8-2a77-4f3b-b28a-c6f3e68f7f4c",
+       "sequence": 4790,
+       "source": "pi"
+      }
+     },
+     "process": {
+      "claim": {
+       "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+       "pid": 1851291,
+       "start_ticks": 2727911
+      }
+     },
+     "registration": {
+      "incarnation": "17a3a3d8-2a77-4f3b-b28a-c6f3e68f7f4c",
+      "launch": {
+       "available": false
+      },
+      "location": {
+       "backend": "tmux",
+       "instance": "radar",
+       "pane": "tmux:radar:%1",
+       "tab": "tmux:radar:@1",
+       "workspace": "tmux:radar:$0"
+      },
+      "process_claimed": true,
+      "registered_at": "2026-12-15T01:58:26.177Z",
+      "registration_id": "da9bf831-bb86-4b18-bd10-b662fd9179f0",
+      "source": "herdsman-pi",
+      "version": 1
+     },
+     "scoped": true
+    },
+    "binding": {
+     "unjoined": "location_mismatch"
+    },
+    "managed": null,
+    "spawn": null
+   },
+   "session": null,
+   "status": null
+  },
+  {
+   "facts": {
+    "ask": null,
+    "assigned_for": null,
+    "assigned_started_unix_ms": null,
+    "assignment": null,
+    "awaited": [],
+    "background_running": null,
+    "background_started": null,
+    "background_tasks": [],
+    "context_usage": null,
+    "context_window": null,
+    "definition": null,
+    "last_outcome": null,
+    "model": null,
+    "provider": null,
+    "request": null,
+    "role": null,
+    "run": null,
+    "session_name": null,
+    "state": null,
+    "thinking": null,
+    "waiting_reason": null
+   },
+   "location": {
+    "pane_id": "tmux:radar:%2",
+    "tab_id": "",
+    "workspace_id": ""
+   },
+   "registry": {
+    "agent": {
+     "assignment": null,
+     "claim_standing": "released",
+     "context": {
+      "context": {
+       "expires_at": "2026-12-16T17:53:19.900Z",
+       "freshness": "stale",
+       "generation": 1,
+       "incarnation": "9203428a-e280-4784-b073-5d3263a14802",
+       "lease_ms": 30000,
+       "received_at": "2026-12-16T17:52:49.900Z",
+       "restored": true,
+       "sequence": 9479,
+       "session": "01a2776c-83f5-70d6-b6a7-e8c9e0d6eb77",
+       "source": "herdsman-pi"
+      },
+      "registration_id": "ef929451-3e8d-4e31-99e9-e966670ae49b",
+      "version": 1,
+      "writer": {
+       "generation": 1,
+       "incarnation": "9203428a-e280-4784-b073-5d3263a14802",
+       "sequence": 9479,
+       "source": "herdsman-pi"
+      }
+     },
+     "execution": {
+      "channel": "execution",
+      "snapshot": {
+       "expires_at": "2026-12-16T17:53:26.179Z",
+       "freshness": "stale",
+       "generation": 1,
+       "incarnation": "9203428a-e280-4784-b073-5d3263a14802",
+       "lease_ms": 30000,
+       "observed_at": "2026-12-16T17:52:56.178Z",
+       "received_at": "2026-12-16T17:52:56.179Z",
+       "restored": true,
+       "sequence": 4789,
+       "snapshot": {
+        "activity": "idle"
+       },
+       "source": "herdsman-pi"
+      },
+      "version": 1,
+      "writer": {
+       "generation": 1,
+       "incarnation": "9203428a-e280-4784-b073-5d3263a14802",
+       "sequence": 4789,
+       "source": "herdsman-pi"
+      }
+     },
+     "facts": {
+      "channel": "facts",
+      "snapshot": {
+       "expires_at": "2026-12-16T17:53:26.171Z",
+       "freshness": "stale",
+       "generation": 1,
+       "incarnation": "9203428a-e280-4784-b073-5d3263a14802",
+       "lease_ms": 30000,
+       "observed_at": "2026-12-16T17:52:56.169Z",
+       "received_at": "2026-12-16T17:52:56.171Z",
+       "restored": true,
+       "sequence": 4789,
+       "snapshot": {
+        "model": "coder",
+        "provider": "route",
+        "thinking": "medium"
+       },
+       "source": "pi"
+      },
+      "version": 1,
+      "writer": {
+       "generation": 1,
+       "incarnation": "9203428a-e280-4784-b073-5d3263a14802",
+       "sequence": 4789,
+       "source": "pi"
+      }
+     },
+     "process": {
+      "claim": {
+       "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+       "pid": 1853602,
+       "start_ticks": 2730852
+      }
+     },
+     "registration": {
+      "incarnation": "9203428a-e280-4784-b073-5d3263a14802",
+      "launch": {
+       "available": false
+      },
+      "location": {
+       "backend": "tmux",
+       "instance": "radar",
+       "pane": "tmux:radar:%2"
+      },
+      "process_claimed": true,
+      "registered_at": "2026-12-15T01:58:54.625Z",
+      "registration_id": "ef929451-3e8d-4e31-99e9-e966670ae49b",
+      "source": "herdsman-pi",
+      "version": 1
+     },
+     "scoped": true
+    },
+    "binding": {
+     "unjoined": "foreground_unreadable"
+    },
+    "managed": null,
+    "spawn": null
+   },
+   "session": null,
+   "status": null
+  }
+ ],
+ "containers": [
+  {
+   "binding": {
+    "backend": "tmux",
+    "handle": "tmux:radar:$0",
+    "incarnation": {
+     "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+     "pid": 1850252,
+     "start_ticks": 2726348
+    }
+   },
+   "container_id": "0a208366-a75f-465e-98db-a1ec9a7dbf85",
+   "created_at": "2026-12-15T01:58:17.493Z",
+   "created_by": "9ad6a138-84a7-49a2-b1bd-1857b1111144",
+   "kind": "workspace",
+   "label": "nix",
+   "observed_at": "2026-12-16T19:26:26.878Z",
+   "parent": null,
+   "recipe": false,
+   "removed_at": "2026-12-16T19:26:26.878Z",
+   "unresolved": null
+  },
+  {
+   "binding": {
+    "backend": "tmux",
+    "handle": "tmux:radar:%6",
+    "incarnation": {
+     "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+     "pid": 1850252,
+     "start_ticks": 2726348
+    }
+   },
+   "container_id": "19620e75-ffd5-4a14-b7a8-53069cdcbfeb",
+   "created_at": "2026-12-15T02:01:02.168Z",
+   "created_by": "1a903b64-abc2-4870-8554-205577a37738",
+   "kind": "pane",
+   "label": null,
+   "observed_at": "2026-12-15T02:01:02.733Z",
+   "parent": "f77821f2-bf21-4dbd-a95d-ca1b0a58b526",
+   "recipe": false,
+   "removed_at": "2026-12-15T02:21:09.461Z",
+   "unresolved": null
+  },
+  {
+   "binding": {
+    "backend": "tmux",
+    "handle": "tmux:radar:$2",
+    "incarnation": {
+     "boot_id": "7d110ee7-2b51-4287-8326-b83d3c60287f",
+     "pid": 4995,
+     "start_ticks": 11002
+    }
+   },
+   "container_id": "3e3b70ff-0f3d-4637-8287-00549ed11354",
+   "created_at": "2026-12-16T19:26:50.039Z",
+   "created_by": "f5d69952-556d-40b3-8887-d0637acc7a89",
+   "kind": "workspace",
+   "label": "agent-radar",
+   "observed_at": "2026-12-16T19:26:51.607Z",
+   "parent": null,
+   "recipe": false,
+   "removed_at": null,
+   "unresolved": null
+  },
+  {
+   "binding": {
+    "backend": "tmux",
+    "handle": "tmux:radar:%5",
+    "incarnation": {
+     "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+     "pid": 1850252,
+     "start_ticks": 2726348
+    }
+   },
+   "container_id": "42296496-07d8-434b-9b5b-b486a19348ed",
+   "created_at": "2026-12-15T02:01:01.679Z",
+   "created_by": "8c63e17d-ec47-40b8-b646-962361aa18e0",
+   "kind": "pane",
+   "label": null,
+   "observed_at": "2026-12-15T02:01:02.733Z",
+   "parent": "f77821f2-bf21-4dbd-a95d-ca1b0a58b526",
+   "recipe": false,
+   "removed_at": "2026-12-15T02:21:10.199Z",
+   "unresolved": null
+  },
+  {
+   "binding": {
+    "backend": "tmux",
+    "handle": "tmux:radar:%4",
+    "incarnation": {
+     "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+     "pid": 1850252,
+     "start_ticks": 2726348
+    }
+   },
+   "container_id": "49c01e27-a54f-4e6a-a0e1-80b8deb9f6ff",
+   "created_at": "2026-12-15T01:59:14.753Z",
+   "created_by": "2ff93c5e-d2e7-4519-87d4-fc4adb4e72b9",
+   "kind": "pane",
+   "label": null,
+   "observed_at": "2026-12-16T19:26:26.878Z",
+   "parent": "f77821f2-bf21-4dbd-a95d-ca1b0a58b526",
+   "recipe": true,
+   "removed_at": "2026-12-16T19:26:26.878Z",
+   "unresolved": null
+  },
+  {
+   "binding": {
+    "backend": "tmux",
+    "handle": "tmux:radar:$0",
+    "incarnation": {
+     "boot_id": "7d110ee7-2b51-4287-8326-b83d3c60287f",
+     "pid": 4995,
+     "start_ticks": 11002
+    }
+   },
+   "container_id": "4d48e916-1737-41ae-81ae-11de3002cd94",
+   "created_at": "2026-12-16T19:26:32.210Z",
+   "created_by": "176159dd-6793-4aeb-8f70-df14a28a0dcc",
+   "kind": "workspace",
+   "label": "agent-radar",
+   "observed_at": "2026-12-16T19:26:33.041Z",
+   "parent": null,
+   "recipe": false,
+   "removed_at": "2026-12-16T19:26:42.876Z",
+   "unresolved": null
+  },
+  {
+   "binding": {
+    "backend": "tmux",
+    "handle": "tmux:radar:%8",
+    "incarnation": {
+     "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+     "pid": 1850252,
+     "start_ticks": 2726348
+    }
+   },
+   "container_id": "6a1de7c4-11d0-4e73-89b4-95b67c9cad51",
+   "created_at": "2026-12-16T17:53:08.189Z",
+   "created_by": "d085e402-1879-44da-85a8-c4d886b6ca5c",
+   "kind": "pane",
+   "label": null,
+   "observed_at": "2026-12-16T19:26:26.878Z",
+   "parent": "f77821f2-bf21-4dbd-a95d-ca1b0a58b526",
+   "recipe": true,
+   "removed_at": "2026-12-16T19:26:26.878Z",
+   "unresolved": null
+  },
+  {
+   "binding": {
+    "backend": "tmux",
+    "handle": "tmux:radar:$1",
+    "incarnation": {
+     "boot_id": "7d110ee7-2b51-4287-8326-b83d3c60287f",
+     "pid": 4995,
+     "start_ticks": 11002
+    }
+   },
+   "container_id": "94b8b911-bbc6-444e-99b0-c8decd546941",
+   "created_at": "2026-12-16T19:26:46.599Z",
+   "created_by": "3c1c9f2d-8206-4380-b5e8-b9b43c756b29",
+   "kind": "workspace",
+   "label": "nix",
+   "observed_at": "2026-12-16T19:26:47.466Z",
+   "parent": null,
+   "recipe": false,
+   "removed_at": null,
+   "unresolved": null
+  },
+  {
+   "binding": {
+    "backend": "tmux",
+    "handle": "tmux:radar:%2",
+    "incarnation": {
+     "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+     "pid": 1850252,
+     "start_ticks": 2726348
+    }
+   },
+   "container_id": "a5557c9f-a1c4-44b8-8f16-8e710241a8bf",
+   "created_at": "2026-12-15T01:58:49.847Z",
+   "created_by": "6a314961-ab33-4970-9252-20e9670b1ca4",
+   "kind": "pane",
+   "label": null,
+   "observed_at": "2026-12-16T19:26:26.878Z",
+   "parent": "0a208366-a75f-465e-98db-a1ec9a7dbf85",
+   "recipe": true,
+   "removed_at": "2026-12-16T19:26:26.878Z",
+   "unresolved": null
+  },
+  {
+   "binding": {
+    "backend": "tmux",
+    "handle": "tmux:radar:%7",
+    "incarnation": {
+     "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+     "pid": 1850252,
+     "start_ticks": 2726348
+    }
+   },
+   "container_id": "a7d891f8-8469-4377-b682-5c7951697715",
+   "created_at": "2026-12-16T03:16:58.797Z",
+   "created_by": "a2cb3c43-cc17-48a3-8c56-2357e754c4ed",
+   "kind": "pane",
+   "label": null,
+   "observed_at": "2026-12-16T19:26:26.878Z",
+   "parent": "f77821f2-bf21-4dbd-a95d-ca1b0a58b526",
+   "recipe": true,
+   "removed_at": "2026-12-16T19:26:26.878Z",
+   "unresolved": null
+  },
+  {
+   "binding": {
+    "backend": "tmux",
+    "handle": "tmux:radar:%3",
+    "incarnation": {
+     "boot_id": "7d110ee7-2b51-4287-8326-b83d3c60287f",
+     "pid": 4995,
+     "start_ticks": 11002
+    }
+   },
+   "container_id": "cb79af2c-a32b-4ffb-93f2-bde1bd794ec9",
+   "created_at": "2026-12-16T19:27:19.465Z",
+   "created_by": "da82b328-e5ed-4593-9bbe-98e85760f686",
+   "kind": "pane",
+   "label": null,
+   "observed_at": "2026-12-16T19:27:20.621Z",
+   "parent": "3e3b70ff-0f3d-4637-8287-00549ed11354",
+   "recipe": true,
+   "removed_at": null,
+   "unresolved": null
+  },
+  {
+   "binding": {
+    "backend": "tmux",
+    "handle": "tmux:radar:%1",
+    "incarnation": {
+     "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+     "pid": 1850252,
+     "start_ticks": 2726348
+    }
+   },
+   "container_id": "ee508a71-ee6b-4e34-8edf-1b92f61dae5b",
+   "created_at": "2026-12-15T01:58:20.424Z",
+   "created_by": "510df149-150f-4d84-90cf-a6b504b3c51c",
+   "kind": "pane",
+   "label": null,
+   "observed_at": "2026-12-16T19:26:26.878Z",
+   "parent": "0a208366-a75f-465e-98db-a1ec9a7dbf85",
+   "recipe": true,
+   "removed_at": "2026-12-16T19:26:26.878Z",
+   "unresolved": null
+  },
+  {
+   "binding": {
+    "backend": "tmux",
+    "handle": "tmux:radar:$1",
+    "incarnation": {
+     "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+     "pid": 1850252,
+     "start_ticks": 2726348
+    }
+   },
+   "container_id": "f77821f2-bf21-4dbd-a95d-ca1b0a58b526",
+   "created_at": "2026-12-15T01:59:00.276Z",
+   "created_by": "930bf92a-9efb-4784-9d01-2d79120b6604",
+   "kind": "workspace",
+   "label": "agent-radar",
+   "observed_at": "2026-12-16T19:26:26.878Z",
+   "parent": null,
+   "recipe": false,
+   "removed_at": "2026-12-16T19:26:26.878Z",
+   "unresolved": null
+  }
+ ],
+ "executions": [
+  {
+   "bound_registration_id": "6e03e37e-f8dd-45ec-8acf-687158ba43f7",
+   "origin": "spawned",
+   "phase": "ended",
+   "placement": {
+    "instance": {
+     "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+     "pid": 1850252,
+     "start_ticks": 2726348
+    },
+    "location": {
+     "backend": "tmux",
+     "instance": "radar",
+     "pane": "tmux:radar:%8",
+     "tab": "tmux:radar:@8",
+     "workspace": "tmux:radar:$1"
+    }
+   },
+   "process": {
+    "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+    "pid": 2308512,
+    "start_ticks": 17096684
+   },
+   "registration_id": "6e03e37e-f8dd-45ec-8acf-687158ba43f7",
+   "session": "01a175cd-21dc-74ac-815f-16440b484161",
+   "subject_id": "161fe656-c23d-4a43-b02f-711fa93097f0"
+  },
+  {
+   "bound_registration_id": "72a86ca7-6b42-4ede-9574-67a3f17d04d3",
+   "origin": "spawned",
+   "phase": "ended",
+   "placement": {
+    "instance": {
+     "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+     "pid": 1850252,
+     "start_ticks": 2726348
+    },
+    "location": {
+     "backend": "tmux",
+     "instance": "radar",
+     "pane": "tmux:radar:%4",
+     "tab": "tmux:radar:@4",
+     "workspace": "tmux:radar:$1"
+    }
+   },
+   "process": {
+    "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+    "pid": 3109627,
+    "start_ticks": 11833233
+   },
+   "registration_id": "72a86ca7-6b42-4ede-9574-67a3f17d04d3",
+   "session": "01a175cd-21dc-74ac-815f-16440b484161",
+   "subject_id": "161fe656-c23d-4a43-b02f-711fa93097f0"
+  },
+  {
+   "bound_registration_id": "b87655be-a55b-479c-b878-eabb20e89aba",
+   "claim_id": "4734d0f9-f9fc-44f6-bac5-b3536ad0b11b",
+   "origin": "spawned",
+   "phase": "running",
+   "placement": {
+    "instance": {
+     "boot_id": "7d110ee7-2b51-4287-8326-b83d3c60287f",
+     "pid": 4995,
+     "start_ticks": 11002
+    },
+    "location": {
+     "backend": "tmux",
+     "instance": "radar",
+     "pane": "tmux:radar:%3",
+     "tab": "tmux:radar:@3",
+     "workspace": "tmux:radar:$2"
+    }
+   },
+   "process": {
+    "boot_id": "7d110ee7-2b51-4287-8326-b83d3c60287f",
+    "pid": 8687,
+    "start_ticks": 17832
+   },
+   "registration_id": "b87655be-a55b-479c-b878-eabb20e89aba",
+   "session": "01a10ca2-4eb7-7020-8b1e-7b48a16e66f9",
+   "subject_id": "3567f9d5-dcc3-4704-92cf-221a90288cef"
+  },
+  {
+   "bound_registration_id": "da9bf831-bb86-4b18-bd10-b662fd9179f0",
+   "origin": "spawned",
+   "phase": "ended",
+   "placement": {
+    "instance": {
+     "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+     "pid": 1850252,
+     "start_ticks": 2726348
+    },
+    "location": {
+     "backend": "tmux",
+     "instance": "radar",
+     "pane": "tmux:radar:%1",
+     "tab": "tmux:radar:@1",
+     "workspace": "tmux:radar:$0"
+    }
+   },
+   "process": {
+    "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+    "pid": 1851291,
+    "start_ticks": 2727911
+   },
+   "registration_id": "da9bf831-bb86-4b18-bd10-b662fd9179f0",
+   "session": "01a2776c-1115-7189-8c5f-29ec849a411c",
+   "subject_id": "4f7c4fcb-fc20-4e5a-94b6-c80f698745fa"
+  },
+  {
+   "bound_registration_id": "ef929451-3e8d-4e31-99e9-e966670ae49b",
+   "origin": "spawned",
+   "phase": "ended",
+   "placement": {
+    "location": {
+     "backend": "tmux",
+     "instance": "radar",
+     "pane": "tmux:radar:%2"
+    }
+   },
+   "process": {
+    "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+    "pid": 1853602,
+    "start_ticks": 2730852
+   },
+   "registration_id": "ef929451-3e8d-4e31-99e9-e966670ae49b",
+   "session": "01a2776c-83f5-70d6-b6a7-e8c9e0d6eb77",
+   "subject_id": "2d601abf-de90-4530-b375-a943bcfd3368"
+  },
+  {
+   "bound_registration_id": "f2773483-2a59-4c80-841f-8f91c634beb5",
+   "origin": "spawned",
+   "phase": "ended",
+   "placement": {
+    "instance": {
+     "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+     "pid": 1850252,
+     "start_ticks": 2726348
+    },
+    "location": {
+     "backend": "tmux",
+     "instance": "radar",
+     "pane": "tmux:radar:%7",
+     "tab": "tmux:radar:@7",
+     "workspace": "tmux:radar:$1"
+    }
+   },
+   "process": {
+    "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+    "pid": 3114378,
+    "start_ticks": 11839744
+   },
+   "registration_id": "f2773483-2a59-4c80-841f-8f91c634beb5",
+   "session": "01a175cd-21dc-74ac-815f-16440b484161",
+   "subject_id": "161fe656-c23d-4a43-b02f-711fa93097f0"
+  },
+  {
+   "origin": "spawned",
+   "phase": "revoked",
+   "registration_id": "f4ccd514-3f9f-4919-9583-8514f4e05375",
+   "session": "01a175cd-21dc-74ac-815f-16440b484161",
+   "subject_id": "161fe656-c23d-4a43-b02f-711fa93097f0"
+  },
+  {
+   "bound_registration_id": "fe15fd97-dfd7-47ed-a16a-bd90d06dd9a6",
+   "origin": "spawned",
+   "phase": "ended",
+   "placement": {
+    "instance": {
+     "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+     "pid": 1850252,
+     "start_ticks": 2726348
+    },
+    "location": {
+     "backend": "tmux",
+     "instance": "radar",
+     "pane": "tmux:radar:%4",
+     "tab": "tmux:radar:@4",
+     "workspace": "tmux:radar:$1"
+    }
+   },
+   "process": {
+    "boot_id": "2ae954de-f2fc-4884-99c6-63e04b9835cf",
+    "pid": 1855857,
+    "start_ticks": 2733343
+   },
+   "registration_id": "fe15fd97-dfd7-47ed-a16a-bd90d06dd9a6",
+   "session": "01a175cd-21dc-74ac-815f-16440b484161",
+   "subject_id": "161fe656-c23d-4a43-b02f-711fa93097f0"
+  }
+ ],
+ "focus": {
+  "location": {
+   "pane_id": "tmux:radar:%3",
+   "tab_id": "tmux:radar:@3",
+   "workspace_id": "tmux:radar:$2"
+  },
+  "state": "focused",
+  "zoomed": false
+ },
+ "panes": [
+  {
+   "current_path": "/home/dev/.dotfiles/nix",
+   "label": null,
+   "location": {
+    "pane_id": "tmux:radar:%1",
+    "tab_id": "tmux:radar:@1",
+    "workspace_id": "tmux:radar:$1"
+   },
+   "title": "~/.d/nix"
+  },
+  {
+   "current_path": "/home/dev/Projects/dev/agent-radar",
+   "label": null,
+   "location": {
+    "pane_id": "tmux:radar:%2",
+    "tab_id": "tmux:radar:@2",
+    "workspace_id": "tmux:radar:$2"
+   },
+   "title": "~/P/d/agent-radar"
+  },
+  {
+   "current_path": "/home/dev/Projects/dev/agent-radar",
+   "label": null,
+   "location": {
+    "pane_id": "tmux:radar:%3",
+    "tab_id": "tmux:radar:@3",
+    "workspace_id": "tmux:radar:$2"
+   },
+   "registration_id": "b87655be-a55b-479c-b878-eabb20e89aba",
+   "title": "Pi-Bolt - agent-radar"
+  }
+ ],
+ "tabs": [
+  {
+   "label": "fish",
+   "number": 0,
+   "tab_id": "tmux:radar:@1",
+   "workspace_id": "tmux:radar:$1"
+  },
+  {
+   "label": "fish",
+   "number": 0,
+   "tab_id": "tmux:radar:@2",
+   "workspace_id": "tmux:radar:$2"
+  },
+  {
+   "label": "\u03c0 01a10ca2",
+   "number": 1,
+   "tab_id": "tmux:radar:@3",
+   "workspace_id": "tmux:radar:$2"
+  }
+ ],
+ "workspaces": [
+  {
+   "label": "1",
+   "number": null,
+   "session_path": "/home/dev/.dotfiles/nix",
+   "workspace_id": "tmux:radar:$1"
+  },
+  {
+   "label": "2",
+   "number": null,
+   "session_path": "/home/dev/Projects/dev/agent-radar",
+   "workspace_id": "tmux:radar:$2"
+  }
+ ]
+}

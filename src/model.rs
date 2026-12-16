@@ -627,6 +627,11 @@ impl ExecutionPhase {
             State::Revoked => Self::Revoked,
         }
     }
+
+    /// Whether this execution is over: ended, or revoked before it ran.
+    pub fn is_over(self) -> bool {
+        matches!(self, Self::Ended | Self::Revoked)
+    }
 }
 
 /// One execution and the attachment it holds or awaits: `claim_id` holds the

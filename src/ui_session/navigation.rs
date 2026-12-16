@@ -1189,6 +1189,65 @@ mod projected_tests {
         nav
     }
 
+    /// A live daemon read after a reboot: one current agent on `%3`, and the
+    /// released registrations and ended or revoked executions of three subjects
+    /// from the previous boot, two of them reporting places that no longer exist.
+    fn nav_after_reboot() -> Navigation {
+        let inventory: crate::model::FleetObservation = serde_json::from_str(include_str!(
+            "../../tests/fixtures/previous_boot_history.json"
+        ))
+        .expect("the fixture is an inventory");
+        let mut state = crate::observation::ObservationState::new();
+        state.apply_success(inventory);
+        let mut nav = Navigation::default();
+        nav.replace_tree(FleetTree::build(&state));
+        nav
+    }
+
+    fn listed(nav: &Navigation) -> Vec<String> {
+        nav.visible_rows()
+            .iter()
+            .map(|row| row.node.row.title().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn only_current_rows_are_listed_until_history_is_asked_for() {
+        let mut nav = nav_after_reboot();
+        let current = listed(&nav);
+        // The live places and the live agent, and nothing a past boot left.
+        assert_eq!(
+            current,
+            ["nix", "agent-radar", "agent-radar"],
+            "{current:?}"
+        );
+        assert_eq!(nav.hidden_history(), 3, "one history row per subject");
+
+        nav.toggle_history();
+        let all = listed(&nav);
+        let history = &all[current.len()..];
+        assert_eq!(
+            &all[..current.len()],
+            current,
+            "history adds nothing to a place"
+        );
+        assert_eq!(
+            history,
+            [
+                "ended · Preparing Radar 0.15.1 release · 5 attempts",
+                "ended · subject 4f7c4fcb",
+                "ended · subject 2d601abf",
+            ],
+            "{all:?}"
+        );
+        assert!(
+            nav.visible_rows()
+                .iter()
+                .all(|row| !matches!(row.id, RowId::Registered(_))),
+            "an ended execution is never drawn as an unresolved registration"
+        );
+    }
+
     #[test]
     fn the_projection_decides_order_and_nesting_and_the_tree_only_explains_it() {
         let nav = nav_with_fixture();

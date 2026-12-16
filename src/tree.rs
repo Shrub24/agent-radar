@@ -282,10 +282,7 @@ impl LifecycleRow {
     /// Its process is recorded as ended, or it was revoked before it ran: a
     /// restart's reserved successor whose launch was withheld never runs.
     pub fn history(&self) -> bool {
-        matches!(
-            self.execution.phase,
-            crate::model::ExecutionPhase::Ended | crate::model::ExecutionPhase::Revoked
-        )
+        self.execution.phase.is_over()
     }
 
     /// Launched but not attached yet.
@@ -362,12 +359,7 @@ impl AgentRow {
     /// ordinary views list, so it is stated once, from the same evidence the row
     /// draws.
     pub fn history(&self) -> bool {
-        !self.joined()
-            || self
-                .registry
-                .as_ref()
-                .and_then(|view| view.managed.as_ref())
-                .is_some_and(|managed| managed.ended)
+        self.registry.as_ref().is_some_and(RegistryView::is_history)
     }
 
     /// How the foreground executable compares with the program installed now,
@@ -495,6 +487,7 @@ impl FleetTree {
                 .or_insert(agent);
         }
 
+        // History places nothing: only current evidence makes a workspace.
         let workspace_ids = workspace_id_order(state);
 
         // Phase 1: workspace roots with their agent rows (current, then
@@ -523,34 +516,26 @@ impl FleetTree {
         let mut tab_rows: HashMap<(String, String), usize> = HashMap::new();
 
         for workspace_id in &workspace_ids {
-            // A registration that reports no workspace is placed here, under a
-            // root that says so, rather than under a heading with no name.
-            let label = places
-                .workspace_labels
-                .get(workspace_id.as_str())
-                .copied()
-                .or_else(|| workspace_id.is_empty().then_some("unplaced"));
-            let mut agents: Vec<(Nestable, Option<String>)> = Vec::new();
+            let label = places.workspace_labels.get(workspace_id.as_str()).copied();
+            let mut agents: Vec<(Nestable, String)> = Vec::new();
 
+            // Only a joined registration is current, and it owns its pane.
             for agent in &inventory.agents {
-                if agent.location.workspace_id != *workspace_id {
+                if agent.location.workspace_id != *workspace_id || agent.registry.is_history() {
                     continue;
                 }
                 let pane_id = agent.location.pane_id.as_str();
-                // Only a joined agent owns its pane. An unresolved one claims
-                // nothing, so the pane it reported still shows its own row and
-                // two unresolved registrations on one pane both show.
-                let joined = agent.registry.binding == Binding::Joined;
-                if joined && !claimed.insert(pane_id) {
+                if !claimed.insert(pane_id) {
                     continue; // duplicate agent record for an already-rowed pane
                 }
                 represented.insert(&agent.registry.agent.registration.registration_id);
-                let (pane, foreground) = if joined {
-                    (inventory.pane(pane_id), state.foreground(pane_id).cloned())
-                } else {
-                    (None, None)
-                };
-                let mut node = agent_node(agent, None, pane, foreground, &places);
+                let mut node = agent_node(
+                    agent,
+                    None,
+                    inventory.pane(pane_id),
+                    state.foreground(pane_id).cloned(),
+                    &places,
+                );
                 if let RowKind::Agent(row) = &mut node.row.kind {
                     row.intent_failed = intent_failed(agent);
                 }
@@ -560,8 +545,7 @@ impl FleetTree {
                         parent: parent_claim(agent),
                         registration_id: claimed_registration_id(agent),
                     },
-                    // Unjoined: it owns no pane, so it belongs to no window.
-                    joined.then(|| agent.location.tab_id.clone()),
+                    agent.location.tab_id.clone(),
                 ));
             }
 
@@ -595,7 +579,7 @@ impl FleetTree {
                         parent: parent_claim(agent),
                         registration_id: claimed_registration_id(agent),
                     },
-                    Some(agent.location.tab_id.clone()),
+                    agent.location.tab_id.clone(),
                 ));
             }
 
@@ -648,7 +632,7 @@ impl FleetTree {
                     None => &mut roots[root_index].children,
                 };
                 siblings.push(TreeNode {
-                    row: execution_row(execution, inventory, Some(pane_id)),
+                    row: execution_row(execution, inventory, Some(pane_id), None),
                     children: Vec::new(),
                 });
                 continue;
@@ -708,13 +692,76 @@ impl FleetTree {
             siblings.push(pane_node);
         }
 
-        // Executions no pane row showed.
+        // History follows the workspaces and places nothing. A registration whose
+        // execution ended is its subject's history; any other one that is history
+        // keeps its own row.
+        for agent in inventory
+            .agents
+            .iter()
+            .filter(|agent| agent.registry.is_history())
+        {
+            let registration = &agent.registry.agent.registration.registration_id;
+            if executions
+                .get(registration)
+                .is_some_and(|execution| execution.phase.is_over())
+            {
+                continue;
+            }
+            represented.insert(registration);
+            let mut node = agent_node(agent, None, None, None, &places);
+            if let RowKind::Agent(row) = &mut node.row.kind {
+                row.intent_failed = intent_failed(agent);
+            }
+            roots.push(node);
+        }
+
+        // Executions no row showed: a live one is its own row, and the attempts of
+        // one subject that are over are one row between them.
+        let names: HashMap<&crate::identity::SubjectId, String> = inventory
+            .agents
+            .iter()
+            .filter_map(|agent| {
+                let subject = executions
+                    .get(&agent.registry.agent.registration.registration_id)?
+                    .subject_id
+                    .as_ref()?;
+                let name = agent
+                    .registry
+                    .agent
+                    .registration
+                    .label
+                    .clone()
+                    .or_else(|| agent.registry.agent.last_session_name())?;
+                Some((subject, name))
+            })
+            .collect();
+        let mut subjects: Vec<Vec<&crate::model::ExecutionObservation>> = Vec::new();
+        let mut subject_index: HashMap<&crate::identity::SubjectId, usize> = HashMap::new();
         for execution in &inventory.executions {
             if represented.contains(&execution.registration_id) || execution.is_withdrawn_launch() {
                 continue;
             }
+            if !execution.phase.is_over() {
+                roots.push(TreeNode {
+                    row: execution_row(execution, inventory, None, None),
+                    children: Vec::new(),
+                });
+                continue;
+            }
+            match execution.subject_id.as_ref() {
+                Some(subject) => match subject_index.get(subject) {
+                    Some(&index) => subjects[index].push(execution),
+                    None => {
+                        subject_index.insert(subject, subjects.len());
+                        subjects.push(vec![execution]);
+                    }
+                },
+                None => subjects.push(vec![execution]),
+            }
+        }
+        for attempts in &subjects {
             roots.push(TreeNode {
-                row: execution_row(execution, inventory, None),
+                row: history_row(attempts, inventory, &names),
                 children: Vec::new(),
             });
         }
@@ -741,12 +788,17 @@ fn execution_row(
     execution: &crate::model::ExecutionObservation,
     inventory: &crate::model::FleetObservation,
     occupied: Option<&str>,
+    name: Option<&str>,
 ) -> TreeRow {
     let state = phase_label(execution.phase);
-    let who = execution
-        .subject_id
-        .as_ref()
-        .map(|subject| format!("subject {}", &subject.as_str()[..8]))
+    let who = name
+        .map(str::to_string)
+        .or_else(|| {
+            execution
+                .subject_id
+                .as_ref()
+                .map(|subject| format!("subject {}", &subject.as_str()[..8]))
+        })
         .or_else(|| {
             execution
                 .placement
@@ -785,6 +837,33 @@ fn execution_row(
     }
 }
 
+/// One subject's history: the attempts of it that are over, as one row.
+///
+/// Executions carry no order of their own, so the row presents an ended attempt
+/// where there is one. It is named by the subject's published name where an
+/// attempt's registration carries one.
+fn history_row(
+    attempts: &[&crate::model::ExecutionObservation],
+    inventory: &crate::model::FleetObservation,
+    names: &HashMap<&crate::identity::SubjectId, String>,
+) -> TreeRow {
+    let shown = attempts
+        .iter()
+        .find(|attempt| attempt.phase == crate::model::ExecutionPhase::Ended)
+        .unwrap_or(&attempts[0]);
+    let name = shown
+        .subject_id
+        .as_ref()
+        .and_then(|subject| names.get(subject).map(String::as_str));
+    let mut row = execution_row(shown, inventory, None, name);
+    if let RowKind::Lifecycle(lifecycle) = &mut row.kind
+        && attempts.len() > 1
+    {
+        lifecycle.title = format!("{} · {} attempts", lifecycle.title, attempts.len());
+    }
+    row
+}
+
 fn phase_label(phase: crate::model::ExecutionPhase) -> &'static str {
     use crate::model::ExecutionPhase;
     match phase {
@@ -816,7 +895,11 @@ fn workspace_id_order(state: &ObservationState) -> Vec<String> {
     for pane in &inventory.panes {
         push(&pane.location.workspace_id, &mut order, &mut seen);
     }
-    for agent in &inventory.agents {
+    for agent in inventory
+        .agents
+        .iter()
+        .filter(|agent| !agent.registry.is_history())
+    {
         push(&agent.location.workspace_id, &mut order, &mut seen);
     }
     for retained in state.retained().values() {
@@ -1067,17 +1150,11 @@ fn published_phase(entries: &[String], id: &str) -> Option<String> {
 /// its agents flat beneath the workspace, in original row order.
 ///
 /// Returns the workspace's children and, for each tab row, its tab id and position.
-fn nest_by_window(
-    agents: Vec<(Nestable, Option<String>)>,
-) -> (Vec<TreeNode>, Vec<(String, usize)>) {
+fn nest_by_window(agents: Vec<(Nestable, String)>) -> (Vec<TreeNode>, Vec<(String, usize)>) {
     let mut slots: Vec<Option<Nestable>> = Vec::with_capacity(agents.len());
-    // A row with no window is a group of its own and is never drawn as a tab.
-    let mut windows: Vec<(Option<String>, Vec<usize>)> = Vec::new();
+    let mut windows: Vec<(String, Vec<usize>)> = Vec::new();
     for (index, (nestable, tab)) in agents.into_iter().enumerate() {
-        match windows
-            .iter_mut()
-            .find(|(window, _)| tab.is_some() && *window == tab)
-        {
+        match windows.iter_mut().find(|(window, _)| *window == tab) {
             Some((_, members)) => members.push(index),
             None => windows.push((tab, vec![index])),
         }
@@ -1094,8 +1171,8 @@ fn nest_by_window(
             .map(|&index| slots[index].take().expect("each agent is grouped once"))
             .collect();
         let mut roots = nest(group);
-        if roots.len() == 1 && tab.is_some() {
-            placed.push((first, tab, roots.remove(0)));
+        if roots.len() == 1 {
+            placed.push((first, Some(tab), roots.remove(0)));
         } else {
             placed.extend(roots.into_iter().map(|node| (first, None, node)));
         }
@@ -2221,14 +2298,14 @@ mod tests {
     fn a_failed_intent_is_named_on_the_execution_row() {
         let mut execution = execution_at("00000000-0000-4000-8000-0000000000c9", "wA:p1", false);
         execution.failed_intent = Some("the intended session did not present".into());
-        let row = execution_row(&execution, &FleetObservation::default(), None);
+        let row = execution_row(&execution, &FleetObservation::default(), None, None);
         assert!(row.title().contains("intent failed"), "{}", row.title());
     }
 
     #[test]
     fn an_ended_execution_row_reads_ended_not_unresolved() {
         let execution = execution_at("00000000-0000-4000-8000-0000000000ca", "wA:p1", true);
-        let row = execution_row(&execution, &FleetObservation::default(), None);
+        let row = execution_row(&execution, &FleetObservation::default(), None, None);
         assert!(row.title().starts_with("ended"), "{}", row.title());
     }
 

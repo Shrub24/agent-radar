@@ -108,8 +108,12 @@ agent.
   `settling` or `delivered` projection can be briefly stale, and the row must
   not contradict the pane because of it. `settling`, `delivered` and `unknown`
   projections stay reachable in the details.
-- A registration is placed at the workspace and tab its location names, or under
-  an `unplaced` root when it reports none. A registration for another backend or
+- A joined registration is placed at the workspace and tab of the pane it
+  joins. Anything not current — an unjoined or released registration, an ended
+  or revoked execution — is history: it places nothing, sits after the
+  workspaces as one row per subject (its attempts folded in, named by the
+  session name it last reported), and is listed only while `e` shows history.
+  A registration for another backend or
   server is never shown, and one that names no pane, or a pane the inventory
   lacks, is shown only while a publisher holds a live lease or the daemon
   recorded a spawn edge for it, so a dead agent's record ages out of the tree.

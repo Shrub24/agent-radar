@@ -29,7 +29,7 @@ lifecycle action it asks for is decided and recorded by the daemon. See the
 | `E` | Report the selected Pi session's claim standing (granted, duplicate, reserved, pending or released); sends nothing |
 | `!` | Open the full text of the last outcome and the last message |
 | `c` | Dismiss the lifecycle outcome lines |
-| `e` | Show or hide finished sessions (panes whose label is a session that has gone) |
+| `e` | Show or hide history: finished sessions, ended or revoked subjects and unresolved registrations |
 | `b` | Show or hide background-task children in the current view |
 | `Tab` / `Shift-Tab` | Move the keyboard between the tree and the details |
 | `q` | Quit, except while entering filter text |

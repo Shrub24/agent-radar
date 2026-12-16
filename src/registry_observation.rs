@@ -49,6 +49,16 @@ pub struct RegistryAgent {
 }
 
 impl RegistryAgent {
+    /// The session name this registration last reported, however old. Only a
+    /// history row reads it: a name for work that is over, never a current fact.
+    pub fn last_session_name(&self) -> Option<String> {
+        let snapshot = self.facts.as_ref()?.snapshot.as_ref()?;
+        match snapshot.snapshot.for_channel(Channel::Facts).ok()? {
+            Report::Facts(own) => own.session_name.clone(),
+            _ => None,
+        }
+    }
+
     /// The exact current session a publisher task snapshot may join to.
     pub fn current_session_uuid(&self) -> Option<SessionUuid> {
         let context = self.context.as_ref()?;
@@ -198,6 +208,15 @@ pub struct RegistryView {
     pub binding: Binding,
     pub spawn: Option<SpawnBinding>,
     pub managed: Option<ManagedSubject>,
+}
+
+impl RegistryView {
+    /// Whether this registration is history rather than fleet: it joins no pane,
+    /// or its subject's process is recorded as ended.
+    pub fn is_history(&self) -> bool {
+        self.binding != Binding::Joined
+            || self.managed.as_ref().is_some_and(|managed| managed.ended)
+    }
 }
 
 /// A registration as a test row needs it.
