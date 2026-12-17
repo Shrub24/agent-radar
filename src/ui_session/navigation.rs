@@ -21,13 +21,13 @@ use crate::tree::{FleetTree, RowId, RowKind, TaskRow, TreeNode, TreeRow};
 #[derive(Debug, Default)]
 pub struct Navigation {
     tree: FleetTree,
-    collapsed: HashSet<RowId>,
+    /// Rows whose fold the operator changed from the row's default. See [`folded`].
+    folds: HashSet<RowId>,
     /// Filter query as typed; empty means "no filter".
     filter: String,
     view: PaneView,
     /// Whether finished sessions are listed while ordinary panes are hidden.
     finished_shown: bool,
-    task_rows: TaskRows,
     order: RowOrder,
     selected: Option<RowId>,
     /// Index of the selected row in the last visible-row list, used as the
@@ -56,7 +56,6 @@ pub enum NavStep {
     CyclePanes,
     CycleOrder,
     ToggleFinished,
-    ToggleTasks,
     ShowEverything,
     SetFilter(String),
     ClearFilter,
@@ -69,10 +68,10 @@ pub struct NavState {
     pub order: RowOrder,
     pub view: PaneView,
     pub finished_shown: bool,
-    pub task_rows: TaskRows,
     pub filter: String,
-    /// Sorted, so equal states compare and serialize equally.
-    pub collapsed: Vec<RowId>,
+    /// Rows whose fold differs from the row's default. Sorted, so equal states
+    /// compare and serialize equally.
+    pub folds: Vec<RowId>,
 }
 
 /// A compiled filter query and the matcher that applies it.
@@ -139,10 +138,6 @@ impl Navigation {
         count
     }
 
-    pub fn shows_tasks(&self) -> bool {
-        self.task_rows.shown(self.view)
-    }
-
     pub fn filter_query(&self) -> &str {
         &self.filter
     }
@@ -152,7 +147,7 @@ impl Navigation {
     }
 
     pub fn is_collapsed(&self, id: &RowId) -> bool {
-        self.collapsed.contains(id)
+        folded(&self.folds, id)
     }
 
     /// The projected node for a row identity, whatever the current view shows.
@@ -200,7 +195,7 @@ impl Navigation {
                         root,
                         0,
                         self.visibility(),
-                        &self.collapsed,
+                        &self.folds,
                         self.order,
                         Connectors::default(),
                         &mut rows,
@@ -235,7 +230,6 @@ impl Navigation {
             NavStep::CyclePanes => self.cycle_panes(),
             NavStep::CycleOrder => self.cycle_order(),
             NavStep::ToggleFinished => self.toggle_history(),
-            NavStep::ToggleTasks => self.toggle_tasks(),
             NavStep::ShowEverything => self.show_everything(),
             NavStep::SetFilter(query) => self.set_filter(query),
             NavStep::ClearFilter => self.clear_filter(),
@@ -244,15 +238,14 @@ impl Navigation {
 
     /// The agreed state, for publication.
     pub fn state(&self) -> NavState {
-        let mut collapsed: Vec<RowId> = self.collapsed.iter().cloned().collect();
-        collapsed.sort();
+        let mut folds: Vec<RowId> = self.folds.iter().cloned().collect();
+        folds.sort();
         NavState {
             order: self.order,
             view: self.view,
             finished_shown: self.finished_shown,
-            task_rows: self.task_rows,
             filter: self.filter.clone(),
-            collapsed,
+            folds,
         }
     }
 
@@ -263,9 +256,8 @@ impl Navigation {
         self.order = state.order;
         self.view = state.view;
         self.finished_shown = state.finished_shown;
-        self.task_rows = state.task_rows;
         self.filter = state.filter;
-        self.collapsed = state.collapsed.into_iter().collect();
+        self.folds = state.folds.into_iter().collect();
         self.reconcile();
     }
 
@@ -352,7 +344,6 @@ impl Navigation {
     pub fn show_everything(&mut self) {
         self.view = PaneView::All;
         self.finished_shown = true;
-        self.task_rows.all = true;
         self.reconcile();
     }
 
@@ -365,12 +356,6 @@ impl Navigation {
     /// pane, and round again.
     pub fn cycle_panes(&mut self) {
         self.view = self.view.next();
-        self.reconcile();
-    }
-
-    /// `b`: lists or hides background-task children in the current view only.
-    pub fn toggle_tasks(&mut self) {
-        self.task_rows.toggle(self.view);
         self.reconcile();
     }
 
@@ -428,9 +413,11 @@ impl Navigation {
         if self.needle().is_some() {
             return;
         }
-        if self.row(id).is_some_and(|row| row.has_children) {
-            self.collapsed.insert(id.clone());
-            self.reconcile();
+        if self
+            .row(id)
+            .is_some_and(|row| row.has_children && !row.collapsed)
+        {
+            self.toggle_branch(id);
         }
     }
 
@@ -440,8 +427,8 @@ impl Navigation {
         if self.needle().is_some() {
             return;
         }
-        if self.collapsed.remove(id) {
-            self.reconcile();
+        if folded(&self.folds, id) {
+            self.toggle_branch(id);
         }
     }
 
@@ -456,8 +443,8 @@ impl Navigation {
         if self.needle().is_some() {
             return;
         }
-        if !self.collapsed.remove(id) {
-            self.collapsed.insert(id.clone());
+        if !self.folds.remove(id) {
+            self.folds.insert(id.clone());
         }
         self.reconcile();
     }
@@ -527,7 +514,6 @@ impl Navigation {
         Visibility {
             view: self.view,
             finished: self.finished_shown,
-            tasks: self.task_rows.shown(self.view),
             lingering: &self.lingering,
         }
     }
@@ -548,17 +534,23 @@ impl Navigation {
             self.anchor = index;
             return;
         }
-        // A task its publisher stopped reporting falls back to the agent row it
-        // hung under, which is still there for it to be read from. Only when
-        // that row is gone too does the position fallback below apply.
+        // A task its publisher stopped reporting, or one folded away, falls back
+        // to its group, and a group that is gone to the agent row it hung under.
+        // Only when that row is gone too does the position fallback below apply.
         let task_owner = match &self.selected {
             Some(RowId::Task(task)) => Some(task.owner.clone()),
+            Some(RowId::Tasks(owner)) => Some(owner.clone()),
             _ => None,
         };
         if let Some(owner) = task_owner
             && let Some(index) = rows
                 .iter()
-                .position(|row| matches!(&row.id, RowId::Agent(pane_id) if *pane_id == owner))
+                .position(|row| matches!(&row.id, RowId::Tasks(pane_id) if *pane_id == owner))
+                .or_else(|| {
+                    rows.iter().position(
+                        |row| matches!(&row.id, RowId::Agent(pane_id) if *pane_id == owner),
+                    )
+                })
         {
             self.selected = Some(rows[index].id.clone());
             self.anchor = index;
@@ -840,8 +832,13 @@ impl PaneView {
 struct Visibility<'a> {
     view: PaneView,
     finished: bool,
-    tasks: bool,
     lingering: &'a HashMap<RowId, u64>,
+}
+
+/// Whether a row is folded: a task group starts folded and every other row
+/// open, and a row in `folds` is the other way round.
+fn folded(folds: &HashSet<RowId>, id: &RowId) -> bool {
+    folds.contains(id) != matches!(id, RowId::Tasks(_))
 }
 
 /// How long a row that left the listing stays drawn.
@@ -855,9 +852,9 @@ impl Visibility<'_> {
             return true;
         }
         match &row.kind {
-            // A finished task is history like a finished session: `b` governs
-            // running tasks, `e` governs finished ones.
-            RowKind::Task(task) => self.tasks && (!task.is_finished() || self.finished),
+            // A task is outstanding work whatever its phase; its group's fold
+            // decides whether it is listed.
+            RowKind::Task(_) | RowKind::Tasks(_) => true,
             RowKind::Pane(pane) => {
                 let history = self.finished && pane.exited.is_some() && pane.command().is_none();
                 match self.view {
@@ -876,48 +873,6 @@ impl Visibility<'_> {
             RowKind::Agent(agent) => !agent.history() || self.finished,
             RowKind::Lifecycle(subject) => !subject.history() || self.finished,
             RowKind::Workspace { .. } => true,
-        }
-    }
-}
-
-/// Whether background-task children are listed, per pane view, for this Radar
-/// run.
-///
-/// A presentation choice rather than a fact: `agents` view is the fleet, so it
-/// starts with the children hidden, while `running` and `all` are the operator's
-/// view of outstanding work and start with them shown. Each view keeps its own
-/// answer, so `b` in one view cannot change what another lists.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TaskRows {
-    pub agents: bool,
-    pub running: bool,
-    pub all: bool,
-}
-
-impl Default for TaskRows {
-    fn default() -> Self {
-        Self {
-            agents: false,
-            running: true,
-            all: true,
-        }
-    }
-}
-
-impl TaskRows {
-    fn shown(self, view: PaneView) -> bool {
-        match view {
-            PaneView::Hidden => self.agents,
-            PaneView::Running => self.running,
-            PaneView::All => self.all,
-        }
-    }
-
-    fn toggle(&mut self, view: PaneView) {
-        match view {
-            PaneView::Hidden => self.agents = !self.agents,
-            PaneView::Running => self.running = !self.running,
-            PaneView::All => self.all = !self.all,
         }
     }
 }
@@ -977,12 +932,12 @@ fn collect_visible<'a>(
     node: &'a TreeNode,
     depth: usize,
     visible: Visibility,
-    collapsed: &HashSet<RowId>,
+    folds: &HashSet<RowId>,
     order: RowOrder,
     connectors: Connectors,
     out: &mut Vec<VisibleRow<'a>>,
 ) {
-    let folded = collapsed.contains(&node.row.id);
+    let folded = folded(folds, &node.row.id);
     out.push(VisibleRow {
         id: &node.row.id,
         depth,
@@ -1004,7 +959,7 @@ fn collect_visible<'a>(
             child,
             depth + 1,
             visible,
-            collapsed,
+            folds,
             order,
             child_connectors(&connectors, depth, index + 1 < count),
             out,
@@ -1049,6 +1004,7 @@ fn state_rank(node: &TreeNode) -> u8 {
         RowKind::Agent(agent) if agent.retained.is_some() => RETAINED_RANK,
         RowKind::Agent(agent) => agent_rank(&agent.state),
         RowKind::Task(task) => task_rank(task),
+        RowKind::Tasks(_) => u8::MAX,
         // A pane carries no state of its own, and a workspace carries none
         // except through what is beneath it.
         RowKind::Lifecycle(_) => u8::MAX - 1,
@@ -1059,7 +1015,7 @@ fn state_rank(node: &TreeNode) -> u8 {
         // A task's phase orders task rows among their siblings; it never raises
         // the rank of the agent or workspace they hang under, because an agent's
         // urgency is its own state and not its tasks'.
-        .filter(|child| !matches!(child.row.kind, RowKind::Task(_)))
+        .filter(|child| !matches!(child.row.kind, RowKind::Tasks(_)))
         .map(state_rank)
         .fold(own, std::cmp::min)
 }
@@ -1323,7 +1279,7 @@ mod projected_tests {
     }
 
     #[test]
-    fn a_finished_task_is_history_and_a_running_one_follows_the_task_toggle() {
+    fn an_agents_tasks_fold_into_one_group_that_starts_folded_and_stays_as_left() {
         let mut fleet = crate::model::testing::fleet();
         let agent = fleet
             .agents
@@ -1332,12 +1288,14 @@ mod projected_tests {
             .expect("a fixture agent carries no tasks yet");
         agent.facts.background_tasks = vec!["bg-1:running".into(), "bg-2:review".into()];
         agent.facts.background_running = Some(1);
+        let owner = agent.location.pane_id.clone();
         let mut state = crate::observation::ObservationState::new();
         state.apply_success(fleet);
         let mut nav = Navigation::default();
         nav.replace_tree(FleetTree::build(&state));
         let hidden_before = nav.hidden_history();
         nav.attach_tasks(&TaskBoard::default());
+        let group = RowId::Tasks(owner);
 
         let listed = |nav: &Navigation| {
             let mut ids: Vec<String> = nav
@@ -1351,32 +1309,31 @@ mod projected_tests {
             ids.sort();
             ids
         };
-        assert_eq!(
-            listed(&nav),
-            vec!["bg-1"],
-            "history hidden lists only the running task"
+        assert!(
+            nav.visible_rows().iter().any(|row| *row.id == group),
+            "the group is listed"
         );
+        assert!(listed(&nav).is_empty(), "and starts folded");
         assert_eq!(
             nav.hidden_history(),
-            hidden_before + 1,
-            "the finished task counts as hidden history"
+            hidden_before,
+            "a task is outstanding work, not history"
         );
 
-        nav.toggle_tasks();
-        assert!(
-            listed(&nav).is_empty(),
-            "with tasks hidden neither task is listed"
-        );
-        nav.toggle_tasks();
-        assert_eq!(listed(&nav), vec!["bg-1"]);
-
-        nav.toggle_history();
+        nav.toggle_fold(&group);
         assert_eq!(
             listed(&nav),
             vec!["bg-1", "bg-2"],
-            "history shown lists the finished task again"
+            "opening it lists every task, the one awaiting review included"
         );
-        assert_eq!(nav.hidden_history(), 0);
+        nav.attach_tasks(&TaskBoard::default());
+        assert_eq!(
+            listed(&nav),
+            vec!["bg-1", "bg-2"],
+            "a refresh keeps it as it was left"
+        );
+        nav.toggle_fold(&group);
+        assert!(listed(&nav).is_empty());
     }
 
     #[test]

@@ -92,7 +92,8 @@ pub(crate) fn focus(
 ) -> Option<crate::runtime::Target> {
     // A task is not a location: what to focus is the pane its owner row names.
     let row = match row {
-        crate::tree::RowId::Task(task) => &crate::tree::RowId::Agent(task.owner.clone()),
+        crate::tree::RowId::Task(crate::tree::TaskId { owner, .. })
+        | crate::tree::RowId::Tasks(owner) => &crate::tree::RowId::Agent(owner.clone()),
         other => other,
     };
     crate::focus::targets(tree, state).get(row).cloned()
@@ -126,6 +127,7 @@ pub(crate) fn describe(row: &crate::tree::RowId) -> String {
         crate::tree::RowId::Agent(pane) | crate::tree::RowId::Pane(pane) => format!("pane {pane}"),
         crate::tree::RowId::Registered(id) => format!("unresolved agent {id}"),
         crate::tree::RowId::Task(_) => "that task".to_string(),
+        crate::tree::RowId::Tasks(_) => "those tasks".to_string(),
         crate::tree::RowId::Lifecycle(id) => format!("execution {id}"),
     }
 }
@@ -172,7 +174,9 @@ pub(crate) fn selection(kind: &RowKind, represents_tab: Option<&str>) -> Selecte
         RowKind::Workspace { .. } => {
             Selected::Refused("a workspace is not a close target: close a pane or its tab")
         }
-        RowKind::Task(_) => Selected::Refused("a background task is not a close target"),
+        RowKind::Task(_) | RowKind::Tasks(_) => {
+            Selected::Refused("a background task is not a close target")
+        }
         // A launch that has not presented closes through its pane, fenced like any pane close.
         RowKind::Lifecycle(lifecycle) => match &lifecycle.pane_id {
             Some(pane_id) => Selected::Pane {
@@ -195,7 +199,7 @@ pub(crate) fn selected_container(kind: &RowKind) -> Option<&ContainerRef> {
         RowKind::Workspace { container, .. } => container.as_ref(),
         RowKind::Agent(agent) => agent.container.as_ref(),
         RowKind::Pane(pane) => pane.container.as_ref(),
-        RowKind::Task(_) | RowKind::Lifecycle(_) => None,
+        RowKind::Task(_) | RowKind::Tasks(_) | RowKind::Lifecycle(_) => None,
     }
 }
 
@@ -544,7 +548,7 @@ pub(crate) fn enclosing_workspace(kind: &RowKind, inventory: &FleetObservation) 
         RowKind::Agent(agent) => &agent.pane_id,
         RowKind::Pane(pane) => &pane.pane_id,
         RowKind::Lifecycle(lifecycle) => lifecycle.pane_id.as_ref()?,
-        RowKind::Task(_) => return None,
+        RowKind::Task(_) | RowKind::Tasks(_) => return None,
     };
     inventory
         .pane(pane_id)

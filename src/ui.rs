@@ -958,7 +958,6 @@ fn footer(app: &App, width: usize, focus: &Focus) -> Vec<Line<'static>> {
     // The keys in the order a reader needs them. Full wording first; a terminal
     // that cannot hold it in two lines gets the terse wording instead, so the
     // state words are the first thing to go rather than the last keys.
-    let tasks = task_rows_label(app.shows_tasks());
     let history = history_label(app);
     let full = vec![
         ("j/k", String::new()),
@@ -972,7 +971,6 @@ fn footer(app: &App, width: usize, focus: &Focus) -> Vec<Line<'static>> {
         ("p", app.pane_view().label().to_string()),
         ("d", toggle_label(app.shows_details(), "details")),
         ("e", history.clone()),
-        ("b", tasks.clone()),
         ("?", "commands".to_string()),
         ("q", "quit".to_string()),
     ];
@@ -988,7 +986,6 @@ fn footer(app: &App, width: usize, focus: &Focus) -> Vec<Line<'static>> {
         ("p", app.pane_view().label().to_string()),
         ("d", "details".to_string()),
         ("e", history),
-        ("b", tasks),
         ("q", "quit".to_string()),
     ];
     match wrap_hints(&full, width) {
@@ -1016,17 +1013,6 @@ fn history_label(app: &App) -> String {
     match app.hidden_history() {
         0 => "history".to_string(),
         hidden => format!("{hidden} hidden"),
-    }
-}
-
-/// The `b` hint names the action in both states rather than repeating the noun
-/// when the rows are already hidden: unlike `e`, whether background tasks are
-/// listed is a property of the view the footer is describing.
-fn task_rows_label(shown: bool) -> String {
-    if shown {
-        "hide tasks".to_string()
-    } else {
-        "show tasks".to_string()
     }
 }
 
@@ -1320,11 +1306,7 @@ fn row_item(row: &VisibleRow<'_>, tick: usize, ink: RowInk, marks: Marks) -> Lis
             flex = Some(spans.len());
             spans.push(Span::styled(sanitize(&agent.title), title_style));
             // Routine states are carried by their marks; exceptional states
-            // keep a word. Missing facts leave no dangling separators. The
-            // background badge counts the row's own projected tasks — the same
-            // rows drawn beneath it — never what is merely still running, and
-            // never a source the projection has already replaced.
-            let unresolved = agent.tasks.tasks.len();
+            // keep a word. Missing facts leave no dangling separators.
             let tail = [
                 (!matches!(
                     agent.state,
@@ -1337,15 +1319,6 @@ fn row_item(row: &VisibleRow<'_>, tick: usize, ink: RowInk, marks: Marks) -> Lis
                 agent.intent_failed.then(|| "intent failed".to_string()),
                 agent.facts.assigned_for.map(duration),
                 agent.facts.model_and_thinking().map(|m| sanitize(&m)),
-                (unresolved > 0).then(|| {
-                    // Only a task its source reports alive now moves; a
-                    // last-observed phase word is stated and stays still.
-                    let moving = agent.tasks.tasks.iter().any(TaskRow::is_running);
-                    match theme::command_frames().filter(|_| moving) {
-                        Some(frames) => format!("{} {unresolved} bg", theme::frame(frames, tick)),
-                        None => format!("{unresolved} bg"),
-                    }
-                }),
             ];
             for part in tail
                 .into_iter()
@@ -1508,6 +1481,40 @@ fn row_item(row: &VisibleRow<'_>, tick: usize, ink: RowInk, marks: Marks) -> Lis
                     format!(" · {}", task.basis()),
                     Style::new().fg(palette.retained),
                 ));
+            }
+        }
+        RowKind::Tasks(projection) => {
+            // The group counts the tasks folded into it; folded, it also says
+            // how many are in each phase, since the tasks themselves are not drawn.
+            let moving = projection.tasks.iter().any(TaskRow::is_running);
+            let (mark, ink) = match theme::command_frames().filter(|_| moving) {
+                Some(frames) => (theme::frame(frames, tick).to_string(), palette.working),
+                None => (theme::pane_mark().to_string(), palette.subtle),
+            };
+            spans.push(Span::styled(format!("{mark} "), Style::new().fg(ink)));
+            flex = Some(spans.len());
+            spans.push(Span::styled(
+                format!("{} bg", projection.tasks.len()),
+                Style::new().fg(palette.muted),
+            ));
+            if row.collapsed {
+                let mut phases: Vec<(&str, usize)> = Vec::new();
+                for phase in projection
+                    .tasks
+                    .iter()
+                    .filter_map(|task| task.phase.as_deref())
+                {
+                    match phases.iter_mut().find(|(word, _)| *word == phase) {
+                        Some((_, count)) => *count += 1,
+                        None => phases.push((phase, 1)),
+                    }
+                }
+                for (phase, count) in phases {
+                    spans.push(Span::styled(
+                        format!(" · {count} {}", sanitize(phase)),
+                        Style::new().fg(palette.subtle),
+                    ));
+                }
             }
         }
     }
@@ -2694,28 +2701,6 @@ mod tests {
     }
 
     #[test]
-    fn the_footer_names_the_background_task_toggle_in_both_states() {
-        let state = fixture_state();
-        let mut app = app_for(&state);
-        // The running view lists task rows, so the hint says what pressing `b`
-        // would do.
-        let screen = render_text(&state, &app, 120, 24);
-        assert!(screen.contains("b hide tasks"), "{screen}");
-
-        app.handle_key(crossterm::event::KeyEvent::new(
-            crossterm::event::KeyCode::Char('b'),
-            crossterm::event::KeyModifiers::NONE,
-        ));
-        let screen = render_text(&state, &app, 120, 24);
-        assert!(screen.contains("b show tasks"), "{screen}");
-
-        // A narrow terminal that falls back to the terse wording still names
-        // the toggle rather than dropping it.
-        let narrow = render_text(&state, &app, 40, 24);
-        assert!(narrow.contains("b"), "{narrow}");
-    }
-
-    #[test]
     fn a_long_footer_message_is_cut_with_an_ellipsis_at_the_width() {
         assert_eq!(elide("short", 10), "short");
         assert_eq!(elide("0123456789abcdef", 10), "012345678…");
@@ -2882,8 +2867,15 @@ mod tests {
             screen.contains("bash-pane-facts · 2m38s · model:high"),
             "{screen}"
         );
-        // The badge counts unresolved tasks, and moves while one is running.
+        // The task group beneath counts unresolved tasks; the agent row does not.
         assert!(screen.contains("1 bg"), "{screen}");
+        assert!(
+            screen
+                .lines()
+                .filter(|line| line.contains("bash-pane-facts · 2m38s"))
+                .all(|line| !line.contains(" bg")),
+            "{screen}"
+        );
         assert!(!screen.contains("worker task"), "{screen}");
 
         // Everything else is a details line, each with its own label.
@@ -2934,7 +2926,7 @@ mod tests {
     }
 
     #[test]
-    fn the_row_badge_counts_outstanding_tasks_not_the_running_count() {
+    fn the_task_group_counts_outstanding_tasks_not_the_running_count() {
         // The live shape: the count reports nothing running while five tasks
         // have exited into review.
         let state = state_with_facts_named(
@@ -2959,10 +2951,9 @@ mod tests {
         select_agent(&mut app, "wH:p1");
         let screen = render_pages(&state, &mut app, 180, 34);
 
-        // The row counts what is unresolved, and the details keep the
+        // The task group counts what is unresolved, and the details keep the
         // published running count and the oldest outstanding start beside it.
-        assert!(screen.contains("worker task"), "{screen}");
-        assert!(screen.contains("5 bg"), "{screen}");
+        assert!(screen.contains("5 bg · 5 review"), "{screen}");
         assert!(screen.contains("state: waiting ("), "{screen}");
         assert!(screen.contains("awaiting: 5 background tasks"), "{screen}");
         assert!(screen.contains("background running: 0"), "{screen}");
@@ -2997,8 +2988,7 @@ mod tests {
             screen.contains("awaiting: agent:researcher-1, 2 background tasks"),
             "{screen}"
         );
-        assert!(screen.contains("worker task"), "{screen}");
-        assert!(screen.contains("2 bg"), "{screen}");
+        assert!(screen.contains("2 bg · 1 running · 1 review"), "{screen}");
         assert!(screen.contains("background running: 1"), "{screen}");
         assert!(
             screen.contains("assignment: unknown — nothing reported"),
@@ -3022,7 +3012,10 @@ mod tests {
         select_agent(&mut app, "wH:p1");
         let screen = render_pages(&state, &mut app, 180, 34);
 
-        assert!(screen.contains("worker task · 2 bg"), "{screen}");
+        // The group counts both and names each phase as published; an entry
+        // with no phase is counted and named by nothing.
+        assert!(screen.contains("2 bg · 1 quiescing"), "{screen}");
+        assert!(!screen.contains("worker task · 2 bg"), "{screen}");
         assert!(screen.contains("awaiting: 2 background tasks"), "{screen}");
         assert!(
             screen.contains("background: wA:bg-9:quiescing, bg-7"),

@@ -1431,11 +1431,11 @@ impl App {
         self.visible_rows()
             .iter()
             .any(|row| match &row.node.row.kind {
-                RowKind::Agent(agent) => {
-                    theme::animates(&agent.state, agent.retained.is_some())
-                        || (command && agent.tasks.tasks.iter().any(TaskRow::is_running))
-                }
+                RowKind::Agent(agent) => theme::animates(&agent.state, agent.retained.is_some()),
                 RowKind::Task(task) => command && task.is_running(),
+                RowKind::Tasks(projection) => {
+                    command && projection.tasks.iter().any(TaskRow::is_running)
+                }
                 RowKind::Pane(pane) => command && pane.command().is_some(),
                 RowKind::Lifecycle(row) => {
                     command
@@ -1464,21 +1464,6 @@ impl App {
     /// ordinary panes are hidden.
     pub fn shows_history(&self) -> bool {
         self.nav.shows_history()
-    }
-
-    /// Whether background-task children are listed in the current view.
-    pub fn shows_tasks(&self) -> bool {
-        self.nav.shows_tasks()
-    }
-
-    /// `b`: lists or hides background-task children in the current view only.
-    ///
-    /// Facts are untouched: the projection, the parent badges and the details
-    /// stay current while the children are hidden, so revealing them later
-    /// shows the latest report rather than a cached list. A task hidden under
-    /// the selection falls back to its owner.
-    pub fn toggle_tasks(&mut self) {
-        self.step(NavStep::ToggleTasks);
     }
 
     /// Applies one event from the bus listener.
@@ -1767,7 +1752,6 @@ impl App {
             CommandId::PaneView => self.cycle_panes(),
             CommandId::TreeOrder => self.cycle_order(),
             CommandId::FinishedSessions => self.toggle_history(),
-            CommandId::BackgroundTasks => self.toggle_tasks(),
             CommandId::Details => self.toggle_details(),
             CommandId::FocusSwap => self.toggle_detail_focus(),
             // `!` opens the whole text of what was reported: the footer shows one

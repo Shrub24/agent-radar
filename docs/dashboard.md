@@ -30,7 +30,6 @@ lifecycle action it asks for is decided and recorded by the daemon. See the
 | `!` | Open the full text of the last outcome and the last message |
 | `c` | Dismiss the lifecycle outcome lines |
 | `e` | Show or hide history: finished sessions, ended or revoked subjects and unresolved registrations |
-| `b` | Show or hide background-task children in the current view |
 | `Tab` / `Shift-Tab` | Move the keyboard between the tree and the details |
 | `q` | Quit, except while entering filter text |
 | `Ctrl-C` | Quit, including during filter entry |
@@ -261,8 +260,8 @@ from Herdsman's own status widget, which already draws them:
 - The working row is set in **bold** as well as coloured: weight is the second
   axis a coloured list needs, and spending it on the lifecycle that is *moving*
   keeps the finished and parked rows quiet.
-- An agent row reads `name · age · model:thinking · N bg` and drops missing facts,
-  where `N bg` counts the pane's background tasks that are still unresolved.
+- An agent row reads `name · age · model:thinking` and drops missing facts. Its
+  unresolved background tasks are the `N bg` row beneath it.
   Working, waiting and idle are carried by the mark and colour, not repeated in
   words; other states keep their label. The details always name the state. The name is a
   managed worker's runtime label or a lead's session name when Herdsman
@@ -342,11 +341,10 @@ exited and finished rows stay hidden unless explicitly revealed with `p` or `e`.
 A pane an agent already represents is not listed twice. Workspace rows remain
 visible in every view and under text filtering.
 
-Which task children those views list is a choice of its own rather than the pane
-filter: `agents` starts with them hidden, `running` and `all` with every
-unresolved task shown. `b` flips the current view's choice, and each view keeps
-its own answer; [Background-task detail](observation.md#background-task-detail-the-bus) has
-the phases and the rest.
+An agent's background tasks fold into one `N bg` row beneath it, folded by
+default and opened with `space` like any branch;
+[Background-task detail](observation.md#background-task-detail-the-bus) has the
+phases and the rest.
 
 A pane row has two mark columns, as an agent row does: what the pane is doing
 now, and what it is. The first moves while a command runs, so a busy pane is

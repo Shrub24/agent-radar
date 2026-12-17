@@ -88,7 +88,9 @@ struct Inner {
 /// The last head a view displayed. Both facts describe one delivery.
 #[derive(Clone, Copy, Default)]
 struct Shown {
-    update_id: u64,
+    /// `None` until the first delivery: a session's first publication may be
+    /// update 0, and it has still not been shown.
+    update_id: Option<u64>,
     gate: u64,
 }
 
@@ -299,7 +301,7 @@ impl UiClient {
             return None;
         }
         *locked(&self.inner.shown) = Shown {
-            update_id: latest.update_id,
+            update_id: Some(latest.update_id),
             gate: latest.state.gate,
         };
         Some(latest)
@@ -321,7 +323,7 @@ fn deliverable(latest: &Mirror, pending: bool, floor: u64, resync: bool, shown: 
     if latest.state.gate != shown.gate {
         return true;
     }
-    !pending && latest.update_id >= floor && (resync || latest.update_id != shown.update_id)
+    !pending && latest.update_id >= floor && (resync || Some(latest.update_id) != shown.update_id)
 }
 
 fn request(method: &str, params: Value) -> (String, Vec<u8>) {

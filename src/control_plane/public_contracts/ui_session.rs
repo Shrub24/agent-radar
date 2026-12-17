@@ -45,6 +45,10 @@ pub enum UiRowId {
         session: Option<String>,
         id: String,
     },
+    /// The group an agent's background tasks fold into, keyed by the agent's pane.
+    Tasks {
+        owner: String,
+    },
     /// An execution row, keyed by its registration.
     Lifecycle {
         registration_id: crate::identity::RegistrationId,
@@ -123,9 +127,9 @@ pub struct SessionState {
     pub order: RowOrderDto,
     pub pane_view: PaneViewDto,
     pub show_finished: bool,
-    pub tasks: TaskRowsDto,
-    /// Folded branches, sorted.
-    pub collapsed: Vec<UiRowId>,
+    /// Rows whose fold differs from the row's default, sorted: a task group
+    /// starts folded and every other row open.
+    pub folds: Vec<UiRowId>,
     pub filter: FilterState,
     /// Advances every time the interaction gate opens or closes. Input is
     /// stamped with the generation it was interpreted under.
@@ -324,15 +328,6 @@ pub enum InteractionKind {
     Confirm,
 }
 
-/// Whether background tasks are listed, remembered separately for each pane view.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct TaskRowsDto {
-    pub agents: bool,
-    pub running: bool,
-    pub all: bool,
-}
-
 /// Commands the palette runs on the tree. Terminal-local presentation commands
 /// (details, focus swap, notices, sidebar placement) are not here: they never
 /// reach the session.
@@ -390,7 +385,6 @@ pub enum UiAction {
     CyclePaneView,
     CycleOrder,
     ToggleFinished,
-    ToggleTasks,
     ShowEverything,
     BeginFilterEdit,
     SetFilterQuery {

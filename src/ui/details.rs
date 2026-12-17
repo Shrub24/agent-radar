@@ -812,6 +812,13 @@ pub(super) fn overview_lines(
                 page.push(field("session", sanitize(session)));
             }
         }
+        RowKind::Tasks(projection) => {
+            page.push(field("kind", "background tasks".to_string()));
+            page.push(field("tasks", projection.tasks.len().to_string()));
+            if let Some(task) = projection.tasks.first() {
+                page.push(field("source", task.basis().to_string()));
+            }
+        }
     }
 }
 
@@ -1055,6 +1062,10 @@ pub(super) fn process_lines(
             "process",
             "none — a workspace holds panes, not a process".to_string(),
         )),
+        RowKind::Tasks(_) => page.push(field(
+            "process",
+            "none — select a task for its process".to_string(),
+        )),
         RowKind::Pane(_) => {
             if !current {
                 page.push(withheld("the source is not current"));
@@ -1201,6 +1212,11 @@ pub(super) fn observed_process_lines(
 /// with the identity and state it belongs to always drawn.
 pub(super) fn task_page_lines(row: &VisibleRow<'_>, blocks: &Blocks<'_>, page: &mut PageLines) {
     match &row.node.row.kind {
+        RowKind::Tasks(projection) => {
+            for task in &projection.tasks {
+                page.push(field("task", task_row_summary(task)));
+            }
+        }
         RowKind::Agent(agent) => {
             // The pane's raw token list is drawn only while it is still this
             // row's task source: a matched publisher's list is authoritative,

@@ -53,7 +53,7 @@ impl App {
             RowKind::Workspace { container, .. } => container.as_ref(),
             RowKind::Agent(agent) => agent.container.as_ref(),
             RowKind::Pane(pane) => pane.container.as_ref(),
-            RowKind::Task(_) | RowKind::Lifecycle(_) => None,
+            RowKind::Task(_) | RowKind::Tasks(_) | RowKind::Lifecycle(_) => None,
         }
     }
 

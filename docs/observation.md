@@ -166,8 +166,8 @@ join fallback. Nothing else joins task detail — not pane, cwd, title or human
 session name. A connected session with no matching agent row remains in the
 daemon snapshot but is not attached to another row.
 
-One projection decides what a row's tasks are, and the task rows, the `N bg`
-badge and the details all read that same projection, so they cannot disagree. A
+One projection decides what a row's tasks are, and the task rows, their `N bg`
+group and the details all read that same projection, so they cannot disagree. A
 matched publisher's list is authoritative, an **empty list included** — the pane's
 own `pi_bg_tasks` ids are never unioned into it. They are the fallback for a row with no connected publisher for its exact
 session, and each of those rows is marked `tokens`, or `last-observed` when the
@@ -177,19 +177,19 @@ says so instead of choosing. Since the token counts only `running` tasks, only
 those are compared with it. A phase word Radar does not know is shown as
 published.
 
-Each unresolved task is a selectable row beneath its agent, labelled with its
-published command or, without one, its id, then the phase as published, the age
-its published start time implies, and the program's mark from the configured
-`[processes]` table where the command names one. Whether those rows are listed
-is a per-view choice: `agents` starts hidden, `running` and `all` start shown,
-and `b` toggles the current view alone — the pane view, the finished-session
-toggle, branch folds and the `N bg` badge are untouched. `running` and `all`
-list every unresolved task whatever phase it published, including `flushing`,
-`review`, a word Radar does not know and none at all: the processes view is a
-view of outstanding work, not a claim that a task's process is still alive. The
-rows read the current projection whenever they are shown, so a list that arrived
-while they were hidden is what appears. A task hidden under the selection falls
-back to its owner row, which is still there to be read from.
+An agent's unresolved tasks fold into one group row after its own children,
+`N bg`, which moves while any of them runs and, while folded, counts them by
+phase (`· 1 running · 2 review`). The group starts folded in every view and
+stays as the operator leaves it; `space` opens it like any branch. Open, it
+lists every unresolved task whatever phase it published, including `flushing`,
+`review`, a word Radar does not know and none at all: a group is outstanding
+work, not a claim that a task's process is still alive. Each task is a
+selectable row labelled with its published command or, without one, its id,
+then the phase as published, the age its published start time implies, and the
+program's mark from the configured `[processes]` table where the command names
+one. The rows read the current projection whenever they are shown. A task
+folded away or gone under the selection falls back to its group, and a group
+that is gone to its owner row.
 
 A task's identity is its owner row, the session its facts were reported in,
 and its task id — never the command, and never the id alone, because ids are
@@ -205,7 +205,7 @@ Selecting a task shows its own panel: its id, phase and source basis, and —
 where the publisher sent them — its command, working directory, process id,
 start, last output, output size and exit code. The owner's panel states the same
 facts on its per-task line, drawn from the same projection, so the rows, the
-parent's `N bg` count and both panels cannot disagree. A fact the publisher did
+group's `N bg` count and both panels cannot disagree. A fact the publisher did
 not send draws nothing: absent is not a zero, and a `tokens` row shows only the
 id and phase its pane published. A state word this Radar does not know is shown
 as written. `command` and `cwd` are the sensitive fields: both are sanitized and

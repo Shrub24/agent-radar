@@ -31,7 +31,6 @@ pub enum CommandId {
     TreeOrder,
     FollowFocus,
     FinishedSessions,
-    BackgroundTasks,
     Details,
     FocusSwap,
     Notices,
@@ -148,11 +147,6 @@ pub const COMMANDS: &[Command] = &[
         id: CommandId::FinishedSessions,
         label: "Show or hide history: exited, finished and unresolved rows",
         chords: &["e"],
-    },
-    Command {
-        id: CommandId::BackgroundTasks,
-        label: "Show or hide background tasks",
-        chords: &["b"],
     },
     Command {
         id: CommandId::Details,

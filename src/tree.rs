@@ -145,6 +145,9 @@ pub enum RowId {
     Pane(String),
     /// Background-task row, keyed by owner, session and task id.
     Task(TaskId),
+    /// The group an agent's background tasks fold into, keyed by the pane id of
+    /// the agent row it hangs under.
+    Tasks(String),
     /// An execution no pane names as occupant, keyed by registration.
     Lifecycle(crate::identity::RegistrationId),
 }
@@ -170,6 +173,7 @@ impl TreeRow {
             RowKind::Agent(agent) => &agent.title,
             RowKind::Pane(pane) => &pane.title,
             RowKind::Lifecycle(lifecycle) => &lifecycle.title,
+            RowKind::Tasks(_) => "background tasks",
             // A task's label says what it is for where its starter said so,
             // then what it runs, then its id: the id is the identity, the
             // purpose is what a human scans a list for.
@@ -262,8 +266,11 @@ pub enum RowKind {
     /// record, and the tree moves rows by value.
     Agent(Box<AgentRow>),
     Pane(Box<PaneRow>),
-    /// A background task, a leaf under the agent row it joins.
+    /// A background task, a leaf under its agent's task group.
     Task(Box<TaskRow>),
+    /// An agent's background tasks as one folded group; its children are the
+    /// tasks themselves.
+    Tasks(Box<TaskProjection>),
     /// A daemon subject awaiting registration or a resolved physical join.
     Lifecycle(Box<LifecycleRow>),
 }
@@ -1018,19 +1025,26 @@ fn attach_node_tasks(node: &mut TreeNode, bus: &TaskBoard) {
         agent.retained.is_some(),
         bus,
     );
-    // Task children follow the agent's own children — nested workers keep their
-    // place — and are replaced wholesale, so a resolved task leaves no row
-    // behind. Task rows are leaves and never carry tasks of their own.
+    // The task group follows the agent's own children — nested workers keep
+    // their place — and is replaced wholesale, so a resolved task leaves no row
+    // behind.
     node.children
-        .retain(|child| !matches!(child.row.kind, RowKind::Task(_)));
-    node.children
-        .extend(projected.tasks.iter().cloned().map(task_node));
+        .retain(|child| !matches!(child.row.kind, RowKind::Tasks(_)));
+    if !projected.tasks.is_empty() {
+        node.children.push(TreeNode {
+            row: TreeRow {
+                id: RowId::Tasks(agent.pane_id.clone()),
+                kind: RowKind::Tasks(Box::new(projected.clone())),
+            },
+            children: projected.tasks.iter().cloned().map(task_node).collect(),
+        });
+    }
     if let RowKind::Agent(agent) = &mut node.row.kind {
         agent.tasks = projected;
     }
 }
 
-/// One task's node: a leaf under its agent row.
+/// One task's node: a leaf under its agent's task group.
 fn task_node(task: TaskRow) -> TreeNode {
     TreeNode {
         row: TreeRow {
@@ -1198,7 +1212,10 @@ fn mark_tab_root(node: &mut TreeNode) {
     match &mut node.row.kind {
         RowKind::Agent(agent) => agent.represents_tab = true,
         RowKind::Pane(pane) => pane.represents_tab = true,
-        RowKind::Workspace { .. } | RowKind::Task(_) | RowKind::Lifecycle(_) => {}
+        RowKind::Workspace { .. }
+        | RowKind::Task(_)
+        | RowKind::Tasks(_)
+        | RowKind::Lifecycle(_) => {}
     }
 }
 
@@ -2165,6 +2182,7 @@ mod tests {
                 RowId::Workspace(_)
                 | RowId::Registered(_)
                 | RowId::Task(_)
+                | RowId::Tasks(_)
                 | RowId::Lifecycle(_) => None,
             };
             if let Some(pane) = pane {

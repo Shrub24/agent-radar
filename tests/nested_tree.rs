@@ -26,7 +26,7 @@ use agent_radar::registry_observation::{
 use agent_radar::runtime::BackendIdentity;
 use agent_radar::tasks::{Task, TaskEvent, TaskState};
 use agent_radar::tree::{RowKind, TaskId, TaskProjection, TaskRow, TaskSource, TreeNode};
-use agent_radar::{Action, App, Geometry, ObservationState, PaneView, RowId, theme, ui};
+use agent_radar::{Action, App, Geometry, ObservationState, RowId, theme, ui};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -268,11 +268,36 @@ fn publish(app: &mut App, session: &str, pane: Option<&str>, tasks: Vec<Task>) {
 }
 
 /// A replacement on a live connection: one full list per change, no `hello`.
+/// The task groups are opened, since these tests are about the task rows.
 fn publish_list(app: &mut App, session: &str, tasks: Vec<Task>) {
+    publish_folded(app, session, tasks);
+    open_tasks(app);
+}
+
+fn publish_folded(app: &mut App, session: &str, tasks: Vec<Task>) {
     app.apply_task_event(TaskEvent::Tasks {
         session: session.into(),
         tasks,
     });
+}
+
+/// Opens every folded task group, so the tasks beneath are rows. The selection
+/// is left where it was.
+fn open_tasks(app: &mut App) {
+    let selected = app.selected_index().unwrap_or(0);
+    loop {
+        let rows = app.visible_rows();
+        let Some(index) = rows
+            .iter()
+            .position(|row| matches!(row.id, RowId::Tasks(_)) && row.collapsed)
+        else {
+            break;
+        };
+        drop(rows);
+        app.move_selection(index as i32 - app.selected_index().unwrap_or(0) as i32);
+        app.toggle_fold();
+    }
+    app.move_selection(selected as i32 - app.selected_index().unwrap_or(0) as i32);
 }
 
 /// The projection a row holds, for the assertions about the source rather than
@@ -303,11 +328,10 @@ fn app_for(state: &ObservationState) -> App {
     app
 }
 
-/// The app with background-task rows listed, which the default running view
-/// does; the helper names the tests' subject rather than a toggle they need.
+/// The app with its task groups open: these tests are about the task rows.
 fn app_with_tasks(state: &ObservationState) -> App {
-    let app = app_for(state);
-    assert!(app.shows_tasks());
+    let mut app = app_for(state);
+    open_tasks(&mut app);
     app
 }
 
@@ -698,8 +722,16 @@ fn task_rows_follow_the_agents_own_children() {
         .collect();
     assert_eq!(
         children,
+        vec![RowId::Agent("wH:p2".into()), RowId::Tasks("wH:p1".into())]
+    );
+    let tasks: Vec<RowId> = node.children[1]
+        .children
+        .iter()
+        .map(|child| child.row.id.clone())
+        .collect();
+    assert_eq!(
+        tasks,
         vec![
-            RowId::Agent("wH:p2".into()),
             task_id("wH:p1", Some(session('1')), "bg-1"),
             task_id("wH:p1", Some(session('1')), "bg-2"),
         ]
@@ -1054,10 +1086,10 @@ fn a_narrow_terminal_fits_nested_connectors_and_sanitized_task_text() {
             "row overflows its panel: {line:?}"
         );
     }
-    // The task hangs under the owner, whose sibling follows it: the connector
-    // and the continuation are both drawn in the narrow panel.
+    // The task hangs in its owner's group, whose sibling follows it: the
+    // connectors and the continuation are all drawn in the narrow panel.
     let task_row = row_of(&lines, "nix build");
-    assert!(task_row.starts_with("│ └─"), "{task_row:?}");
+    assert!(task_row.starts_with("│   └─"), "{task_row:?}");
     // The command is bounded rather than drawn whole or as control text.
     assert!(task_row.contains('…'), "the bound is stated: {task_row:?}");
     assert!(!task_row.contains("x".repeat(50).as_str()), "{task_row:?}");
@@ -1478,6 +1510,7 @@ fn a_task_command_filter_keeps_ancestry_and_restores_the_pre_filter_fold() {
         vec![
             RowId::Workspace("wH".into()),
             RowId::Agent("wH:p1".into()),
+            RowId::Tasks("wH:p1".into()),
             task_id("wH:p1", Some(session('1')), "bg-1"),
         ]
     );
@@ -1513,13 +1546,16 @@ fn agent_jumps_ignore_task_rows() {
 }
 
 #[test]
-fn task_rows_start_hidden_in_agents_view_and_shown_in_the_process_views() {
+fn an_agents_tasks_are_one_folded_group_in_every_view_and_list_every_phase_open() {
     let state = fleet(&[Agent::new("wH:p1").session(session('1'))]);
-    let mut app = agents_view(&state);
-    publish(
+    let mut app = app_for(&state);
+    app.apply_task_event(TaskEvent::Connected {
+        session: session('1').into(),
+        pane: None,
+    });
+    publish_folded(
         &mut app,
         session('1'),
-        None,
         vec![
             task("bg-1", TaskState::Running),
             task("bg-2", TaskState::Flushing),
@@ -1527,6 +1563,7 @@ fn task_rows_start_hidden_in_agents_view_and_shown_in_the_process_views() {
             task("bg-4", TaskState::Unknown("paused".into())),
         ],
     );
+    let group = RowId::Tasks("wH:p1".into());
     let task_ids = |app: &App| {
         visible_ids(app)
             .into_iter()
@@ -1534,250 +1571,103 @@ fn task_rows_start_hidden_in_agents_view_and_shown_in_the_process_views() {
             .collect::<Vec<_>>()
     };
 
-    // Agents view is the fleet: the children are hidden and the parent's
-    // projection — badge and details — still holds every unresolved task.
-    assert_eq!(app.pane_view(), PaneView::Hidden);
-    assert!(!app.shows_tasks());
-    assert!(task_ids(&app).is_empty());
-    assert_eq!(ids(&tasks(&app, "wH:p1")), ["bg-1", "bg-2", "bg-3", "bg-4"]);
-
-    // Running view is the operator's view of outstanding work: the running
-    // task and the one whose phase Radar does not know are listed, while the
-    // finished ones are history behind `e`.
-    app.handle_key(key(KeyCode::Char('p')));
-    assert_eq!(app.pane_view(), PaneView::Running);
-    assert!(app.shows_tasks());
-    assert_eq!(
-        task_ids(&app),
-        vec![
-            task_id("wH:p1", Some(session('1')), "bg-1"),
-            task_id("wH:p1", Some(session('1')), "bg-4"),
-        ]
-    );
-    app.handle_key(key(KeyCode::Char('e')));
-    assert_eq!(
-        task_ids(&app),
-        vec![
-            task_id("wH:p1", Some(session('1')), "bg-1"),
-            task_id("wH:p1", Some(session('1')), "bg-2"),
-            task_id("wH:p1", Some(session('1')), "bg-3"),
-            task_id("wH:p1", Some(session('1')), "bg-4"),
-        ]
-    );
-
-    app.handle_key(key(KeyCode::Char('p')));
-    assert_eq!(app.pane_view(), PaneView::All);
-    assert!(app.shows_tasks());
-    assert_eq!(task_ids(&app).len(), 4);
-}
-
-/// The app in the agents view. The dashboard now starts in the running view, so
-/// the tests whose subject is that view's own choice enter it by name.
-fn agents_view(state: &ObservationState) -> App {
-    let mut app = app_for(state);
-    while app.pane_view() != PaneView::Hidden {
+    // Folded in every pane view, with the agent's projection still whole.
+    for _ in 0..3 {
+        assert!(visible_ids(&app).contains(&group), "{:?}", app.pane_view());
+        assert!(task_ids(&app).is_empty(), "{:?}", app.pane_view());
         app.handle_key(key(KeyCode::Char('p')));
     }
-    app
-}
-
-#[test]
-fn a_token_only_task_is_hidden_in_agents_view_too() {
-    // The fallback rows the pane's own tokens name follow the same view choice
-    // as a publisher's, so a phase word with no process behind it is not leaked.
-    let state = fleet(&[Agent::new("wH:p1")
-        .session(session('1'))
-        .tokens(&["bg-1:review"])]);
-    let app = agents_view(&state);
-    assert!(!app.shows_tasks());
+    assert_eq!(ids(&tasks(&app, "wH:p1")), ["bg-1", "bg-2", "bg-3", "bg-4"]);
+    let lines = lines_at(&state, &app, 120, 12, 0);
     assert!(
-        !visible_ids(&app)
-            .iter()
-            .any(|id| matches!(id, RowId::Task(_)))
+        row_of(&lines, "4 bg").contains("1 running · 1 flushing · 1 review · 1 paused"),
+        "{lines:?}"
     );
+
+    // Open, every unresolved task is listed whatever its phase, history or not.
+    select(&mut app, &group);
+    app.handle_key(key(KeyCode::Char(' ')));
+    assert_eq!(task_ids(&app).len(), 4);
+    let lines = lines_at(&state, &app, 120, 12, 0);
+    assert!(!row_of(&lines, "4 bg").contains("running"), "{lines:?}");
 }
 
 #[test]
-fn b_toggles_task_rows_in_the_current_view_and_each_view_keeps_its_choice() {
-    let state = fleet(&[Agent::new("wH:p1").session(session('1'))]);
-    let mut app = agents_view(&state);
-    publish(
-        &mut app,
-        session('1'),
-        None,
-        vec![task("bg-1", TaskState::Running)],
-    );
-    let has_task = |app: &App| {
-        visible_ids(app)
-            .iter()
-            .any(|id| matches!(id, RowId::Task(_)))
-    };
-
-    // Agents view starts hidden; `b` shows the children without moving views.
-    app.handle_key(key(KeyCode::Char('b')));
-    assert_eq!(app.pane_view(), PaneView::Hidden);
-    assert!(app.shows_tasks());
-    assert!(has_task(&app));
-
-    // Running view has its own default, and `b` hides only running.
-    app.handle_key(key(KeyCode::Char('p')));
-    assert_eq!(app.pane_view(), PaneView::Running);
-    assert!(app.shows_tasks());
-    app.handle_key(key(KeyCode::Char('b')));
-    assert!(!has_task(&app));
-
-    // All view is untouched by that: it still starts shown.
-    app.handle_key(key(KeyCode::Char('p')));
-    assert_eq!(app.pane_view(), PaneView::All);
-    assert!(app.shows_tasks());
-
-    // Cycling all the way round keeps each view's choice: agents still shows
-    // what `b` asked it to, and running still hides what `b` asked it to.
-    app.handle_key(key(KeyCode::Char('p')));
-    assert_eq!(app.pane_view(), PaneView::Hidden);
-    assert!(app.shows_tasks());
-    app.handle_key(key(KeyCode::Char('p')));
-    assert_eq!(app.pane_view(), PaneView::Running);
-    assert!(!app.shows_tasks());
-    assert!(!has_task(&app));
-}
-
-#[test]
-fn a_hidden_task_leaves_no_rows_filter_matches_or_pointer_targets() {
+fn a_folded_task_group_leaves_no_task_rows_or_pointer_targets() {
     let state = fleet(&[Agent::new("wH:p1").session(session('1'))]);
     let mut app = app_with_tasks(&state);
     let mut running = task("bg-1", TaskState::Running);
     running.command = Some("nix build .#radar".into());
     publish(&mut app, session('1'), None, vec![running]);
     let task = task_id("wH:p1", Some(session('1')), "bg-1");
-    select(&mut app, &task);
+    let group = RowId::Tasks("wH:p1".into());
+    assert!(visible_ids(&app).contains(&task));
 
-    app.handle_key(key(KeyCode::Char('b')));
-    let owner = RowId::Agent("wH:p1".into());
-    // The hidden task is not a row: the selection falls back to its owner, and
-    // the owner — whose only children were tasks — has no disclosure to fold.
+    select(&mut app, &group);
+    app.toggle_fold();
+    assert!(!visible_ids(&app).contains(&task));
     assert_eq!(
         app.selected_row().map(|row| row.id.clone()),
-        Some(owner.clone())
+        Some(group.clone())
     );
-    let owner_row = app
-        .visible_rows()
-        .into_iter()
-        .find(|row| row.id == &owner)
-        .expect("the owner row is visible");
-    assert!(!owner_row.has_children, "no disclosure for hidden children");
 
     // The line the task row occupied is no longer a pointer target.
     let geometry = geometry_of(&app);
     app.note_layout(geometry.clone());
     let index = visible_ids(&app)
         .iter()
-        .position(|id| *id == owner)
-        .expect("owner drawn");
+        .position(|id| *id == group)
+        .expect("group drawn");
     let below = (
         geometry.tree_content.x + 6,
         geometry.tree_content.y + index as u16 + 1,
     );
     assert!(click_at(&mut app, below).is_none());
-    assert_eq!(app.selected_row().map(|row| row.id.clone()), Some(owner));
+    assert_eq!(app.selected_row().map(|row| row.id.clone()), Some(group));
 
-    // Filtering does not implicitly enable the hidden rows, even when the
-    // task's own command is what was typed.
+    // A filter looks through folds, as it does for any branch: the task's own
+    // command finds it beneath its group.
     app.handle_key(key(KeyCode::Char('/')));
     for c in "nix build".chars() {
         app.handle_key(key(KeyCode::Char(c)));
     }
     app.handle_key(key(KeyCode::Enter));
-    assert!(!app.shows_tasks());
-    assert_eq!(
-        visible_ids(&app),
-        vec![RowId::Workspace("wH".into())],
-        "hidden tasks stay filtered out; the workspace remains"
-    );
+    assert!(visible_ids(&app).contains(&task));
 }
 
 #[test]
-fn parent_facts_stay_current_while_task_rows_are_hidden() {
+fn a_folded_group_reads_the_current_projection() {
     let state = fleet(&[Agent::new("wH:p1").session(session('1'))]);
-    let mut app = agents_view(&state);
-    publish(
+    let mut app = app_for(&state);
+    app.apply_task_event(TaskEvent::Connected {
+        session: session('1').into(),
+        pane: None,
+    });
+    publish_folded(
         &mut app,
         session('1'),
-        None,
         vec![
             task("bg-1", TaskState::Running),
             task("bg-2", TaskState::Review),
         ],
     );
-    // Hidden, but the badge reads the current projection rather than a row list.
     let lines = lines_at(&state, &app, 120, 12, 0);
-    assert!(row_of(&lines, "worker wH:p1").contains("2 bg"));
+    assert!(row_of(&lines, "2 bg").contains("1 running · 1 review"));
+    assert!(!row_of(&lines, "worker wH:p1").contains("bg"), "{lines:?}");
 
-    // A replacement list arrives while the rows are hidden; revealing later
-    // shows that list, never the one that was hidden.
-    publish(
+    // A replacement list arrives while folded; opening shows that list, never
+    // the one that was folded away.
+    publish_folded(
         &mut app,
         session('1'),
-        None,
         vec![task("bg-3", TaskState::Review)],
     );
     let lines = lines_at(&state, &app, 120, 12, 0);
-    assert!(row_of(&lines, "worker wH:p1").contains("1 bg"));
-    assert!(!lines.iter().any(|line| line.contains("bg-1")));
-
-    app.handle_key(key(KeyCode::Char('b')));
-    app.handle_key(key(KeyCode::Char('e')));
+    assert!(row_of(&lines, "1 bg").contains("1 review"));
+    open_tasks(&mut app);
     let lines = lines_at(&state, &app, 120, 12, 0);
     assert!(row_of(&lines, "bg-3").contains("review"));
     assert!(!lines.iter().any(|line| line.contains("bg-1")));
-}
-
-#[test]
-fn revealing_task_rows_does_not_unfold_an_agent() {
-    let state = fleet(&[Agent::new("wH:p1").session(session('1'))]);
-    let mut app = app_with_tasks(&state);
-    publish(
-        &mut app,
-        session('1'),
-        None,
-        vec![task("bg-1", TaskState::Running)],
-    );
-    let owner = RowId::Agent("wH:p1".into());
-    select(&mut app, &owner);
-    app.toggle_fold();
-    assert!(app.is_collapsed(&owner));
-
-    app.handle_key(key(KeyCode::Char('b')));
-    app.handle_key(key(KeyCode::Char('b')));
-    // Showing the rows is not a reason to open a branch the user closed.
-    assert!(app.is_collapsed(&owner));
-    assert!(
-        !visible_ids(&app)
-            .iter()
-            .any(|id| matches!(id, RowId::Task(_))),
-        "the folded branch still hides its children"
-    );
-}
-
-#[test]
-fn b_while_entering_filter_text_is_filter_text() {
-    let state = fleet(&[Agent::new("wH:p1").session(session('1'))]);
-    let mut app = agents_view(&state);
-    publish(
-        &mut app,
-        session('1'),
-        None,
-        vec![task("bg-1", TaskState::Running)],
-    );
-
-    app.handle_key(key(KeyCode::Char('/')));
-    app.handle_key(key(KeyCode::Char('b')));
-    assert_eq!(app.filter_query(), "b");
-    assert!(!app.shows_tasks(), "the agents view's default is untouched");
-
-    app.handle_key(key(KeyCode::Esc));
-    app.handle_key(key(KeyCode::Char('b')));
-    assert!(app.shows_tasks(), "outside entry it is the toggle again");
 }
 
 const REGISTRY_BOOT: &str = "3f1c2a9e-0000-4000-8000-000000000001";

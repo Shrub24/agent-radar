@@ -173,12 +173,33 @@ fn publish(app: &mut App, session: &str, tasks: Vec<Task>) {
         session: session.into(),
         tasks,
     });
+    open_tasks(app);
 }
 
 fn app_for(state: &ObservationState) -> App {
     let mut app = App::new();
     app.refresh(state);
+    open_tasks(&mut app);
     app
+}
+
+/// Opens every folded task group, so the tasks beneath are rows. The selection
+/// is left where it was.
+fn open_tasks(app: &mut App) {
+    let selected = app.selected_index().unwrap_or(0);
+    loop {
+        let rows = app.visible_rows();
+        let Some(index) = rows
+            .iter()
+            .position(|row| matches!(row.id, agent_radar::RowId::Tasks(_)) && row.collapsed)
+        else {
+            break;
+        };
+        drop(rows);
+        app.move_selection(index as i32 - app.selected_index().unwrap_or(0) as i32);
+        app.toggle_fold();
+    }
+    app.move_selection(selected as i32 - app.selected_index().unwrap_or(0) as i32);
 }
 
 fn select_agent(app: &mut App, pane_id: &str) {
@@ -588,8 +609,6 @@ fn the_token_count_is_compared_on_running_tasks_only() {
 fn bus_data_survives_a_refresh_and_is_rebuilt_from_the_bus() {
     let state = fleet(&[("wH:p1", Some(SESSION), Some(1))]);
     let mut app = app_for(&state);
-    // The subject is task rows, which the default running view lists.
-    assert!(app.shows_tasks());
     // The pane's own id is the baseline, held without any connection.
     let rows: Vec<_> = app
         .visible_rows()
@@ -656,10 +675,6 @@ fn task_with_text(id: &str, command: &str, cwd: &str) -> Task {
 fn a_task_processes_page_names_its_published_pid_and_borrows_no_metrics() {
     let state = fleet(&[("wH:p1", Some(SESSION), Some(1))]);
     let mut app = app_for(&state);
-    assert!(
-        app.shows_tasks(),
-        "the default running view lists task rows"
-    );
     let mut running = task("bg-1", TaskState::Running);
     running.pid = Some(4242);
     publish(&mut app, SESSION, vec![running]);
@@ -694,10 +709,6 @@ fn a_disclosure_target_follows_wrapped_rows_and_the_scroll() {
     let pane = "wH:p1-with-a-long-identifier-tail";
     let state = fleet(&[(pane, Some(SESSION), Some(1))]);
     let mut app = app_for(&state);
-    assert!(
-        app.shows_tasks(),
-        "the default running view lists task rows"
-    );
     // A command long enough that the panel collapses it: the block carries a
     // marker, and its command wraps over several rows once it is opened.
     let command = format!("nix build .#radar {}", "--verbose ".repeat(12));

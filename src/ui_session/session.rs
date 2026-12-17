@@ -10,7 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use super::gate::{Completion, Gate};
-use super::navigation::{self, NavState, NavStep, Navigation, PaneView, RowOrder, TaskRows};
+use super::navigation::{self, NavState, NavStep, Navigation, PaneView, RowOrder};
 use super::publication::{Frame, Head, Observation};
 use crate::content::{Content, Store as ContentStore};
 use crate::control_plane::public_contracts::ui_session as dto;
@@ -387,7 +387,6 @@ impl Session {
             A::CyclePaneView => self.step(NavStep::CyclePanes),
             A::CycleOrder => self.step(NavStep::CycleOrder),
             A::ToggleFinished => self.step(NavStep::ToggleFinished),
-            A::ToggleTasks => self.step(NavStep::ToggleTasks),
             A::ShowEverything => self.step(NavStep::ShowEverything),
             A::BeginFilterEdit => {
                 if foreign {
@@ -701,13 +700,8 @@ impl Session {
                 PaneView::All => dto::PaneViewDto::All,
             },
             show_finished: nav.finished_shown,
-            tasks: dto::TaskRowsDto {
-                agents: nav.task_rows.agents,
-                running: nav.task_rows.running,
-                all: nav.task_rows.all,
-            },
-            collapsed: {
-                let mut rows: Vec<_> = nav.collapsed.iter().map(ui_row_id).collect();
+            folds: {
+                let mut rows: Vec<_> = nav.folds.iter().map(ui_row_id).collect();
                 rows.sort_by_cached_key(|row| serde_json::to_string(row).expect("row id"));
                 rows
             },
@@ -794,8 +788,7 @@ fn same_tree_options(a: &dto::SessionState, b: &dto::SessionState) -> bool {
     a.order == b.order
         && a.pane_view == b.pane_view
         && a.show_finished == b.show_finished
-        && a.tasks == b.tasks
-        && a.collapsed == b.collapsed
+        && a.folds == b.folds
         && a.filter.query == b.filter.query
 }
 
@@ -830,6 +823,9 @@ pub fn ui_row_id(id: &RowId) -> dto::UiRowId {
             session: task.session.clone(),
             id: task.id.clone(),
         },
+        RowId::Tasks(owner) => dto::UiRowId::Tasks {
+            owner: owner.clone(),
+        },
         RowId::Lifecycle(registration_id) => dto::UiRowId::Lifecycle {
             registration_id: registration_id.clone(),
         },
@@ -847,6 +843,7 @@ pub fn row_id(id: &dto::UiRowId) -> RowId {
             session: session.clone(),
             id: id.clone(),
         }),
+        dto::UiRowId::Tasks { owner } => RowId::Tasks(owner.clone()),
         dto::UiRowId::Lifecycle { registration_id } => RowId::Lifecycle(registration_id.clone()),
     }
 }
@@ -865,13 +862,8 @@ pub fn nav_state(state: &dto::SessionState) -> NavState {
             dto::PaneViewDto::All => PaneView::All,
         },
         finished_shown: state.show_finished,
-        task_rows: TaskRows {
-            agents: state.tasks.agents,
-            running: state.tasks.running,
-            all: state.tasks.all,
-        },
         filter: state.filter.query.clone(),
-        collapsed: state.collapsed.iter().map(row_id).collect(),
+        folds: state.folds.iter().map(row_id).collect(),
     }
 }
 
@@ -886,7 +878,6 @@ pub fn action_of(step: &NavStep) -> dto::UiAction {
         NavStep::CyclePanes => A::CyclePaneView,
         NavStep::CycleOrder => A::CycleOrder,
         NavStep::ToggleFinished => A::ToggleFinished,
-        NavStep::ToggleTasks => A::ToggleTasks,
         NavStep::ShowEverything => A::ShowEverything,
         NavStep::SetFilter(query) => A::SetFilterQuery {
             query: query.clone(),
@@ -1059,7 +1050,7 @@ mod tests {
         assert_eq!(session.current().state.order, dto::RowOrderDto::State);
         // The same id for a different action is refused, not executed.
         assert!(matches!(
-            session.act("a", 1, A::ToggleTasks),
+            session.act("a", 1, A::ToggleFinished),
             Out::Refused {
                 code: RefusalCode::Conflict,
                 ..
@@ -1067,10 +1058,10 @@ mod tests {
         ));
         // Each attachment orders independently.
         assert!(matches!(
-            session.act("b", 1, A::ToggleTasks),
+            session.act("b", 1, A::ToggleFinished),
             Out::Applied { .. }
         ));
-        assert_eq!(session.act("gone", 1, A::ToggleTasks), Out::Detached);
+        assert_eq!(session.act("gone", 1, A::ToggleFinished), Out::Detached);
     }
 
     #[test]
@@ -1117,11 +1108,11 @@ mod tests {
     fn replaced_content_is_retrievable_until_evicted() {
         let mut session = seeded();
         let first = session.current().tree().hash.clone();
-        session.act("a", 1, A::ToggleTasks);
+        session.act("a", 1, A::ToggleFinished);
         session.act("a", 2, A::CyclePaneView);
         session.act("a", 3, A::CyclePaneView);
         session.act("a", 4, A::CyclePaneView);
-        session.act("a", 5, A::ToggleTasks);
+        session.act("a", 5, A::ToggleFinished);
         // Returning to earlier content reuses its payload and hash.
         assert!(session.encoded_content(&first).is_some());
         assert!(session.encoded_content("unknown").is_none());
