@@ -64,7 +64,8 @@ A daemon-created agent launch succeeds when its first verified presence is
 granted, not merely when a process binds its registration. Radar records that
 fact as `granted_at` on the launch edge. If it has not happened within 30 seconds
 of `recorded_at`, the daemon revokes the launch and stops its captured process
-through the scope. Only after confirming pane cleanup does it record
+through the scope. A captured process that exits before presenting is withdrawn
+as soon as its exit is verified, without waiting for the deadline. Only after confirming pane cleanup does it record
 `withdrawn: {at, reason}` and free the subject for another launch. A surviving
 process or uncertain cleanup is not reported as a safe-to-retry failure.
 

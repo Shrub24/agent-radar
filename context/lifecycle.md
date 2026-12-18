@@ -536,3 +536,19 @@ A registration whose subject does not resolve is restarted by naming its registr
 
 **Revisit when:** a relaunched program's session cannot be resumed from its recorded argv, or the pane's server generation can no longer be verified before the stop.
 
+
+## A launch whose process exits before presenting is withdrawn at once, and every withdrawal answers its edge
+
+**Id:** 12d5522b-7cb4-4ed4-8ed1-9224c7841005
+**Type:** decision
+**Status:** active
+**Evidence:** confirmed
+**Source:** a Herdsman continue that hung indefinitely after its child exited with `No session found`, 2026-12-17
+**Verification:** corroborated — `a_launch_whose_process_exits_before_presenting_is_withdrawn_at_once` and `the_claim_keyed_pass_answers_the_edge_of_a_launch_it_withdraws`, each failing with the exit rule, the released-claim exception or the edge marking removed
+**Revisit when:** a launch's reader stops waiting on the spawn edge for its outcome
+
+A captured launch whose exit is verified before it presented is withdrawn on the next sweep with "the launch's process exited before it presented", not at the 30-second deadline. The withdrawal itself records `withdrawn` on the launch's spawn edge, so the claim-keyed pass and the edge-keyed pass both answer the edge's reader. A released claim still means a withdrawal already done, except for a captured launch that exited: that exit released the claim and withdrew nothing.
+
+**Reason:** pi-radar's `waitForChild` has no deadline of its own and waits for `granted_at` or `withdrawn`, because the daemon owns the deadline. A child that died at startup released its claim on exit, the edge pass then took the released claim as a finished withdrawal and never marked the edge, and the lead waited forever. The claim-keyed pass runs first in each sweep and withdrew edged launches without marking their edges, which left the same reader unanswered.
+
+**Rejected alternative:** a timeout in pi-radar's launch wait. Rejected: it would decide an outcome the daemon owns and could report failure for a launch the daemon later grants.

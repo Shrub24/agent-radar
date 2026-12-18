@@ -2169,12 +2169,6 @@ pub fn cancel_reservation(
 /// a restart of the daemon does not move.
 const LAUNCH_DEADLINE_MS: i64 = 30_000;
 
-/// Why a launch is withdrawn, when it is: it never presented and either its
-/// deadline passed or it was cancelled first.
-///
-/// `recorded_at` is the launch's own reservation time. A revoke rewrites the
-/// claim's stamp, so a caller that holds an older one measures the deadline from
-/// that instead of from a stamp its own withdrawal moved.
 /// Nothing left to withdraw. An unconfirmed pane cleanup keeps it eligible.
 fn settled(
     registry: &Registry,
@@ -2188,10 +2182,18 @@ fn settled(
             .is_none())
 }
 
-fn withdrawal(state: State, recorded_at: &str, now_ms: i64) -> Option<&'static str> {
+/// Why a launch is withdrawn, when it is: it never presented and either its
+/// process exited, its deadline passed or it was cancelled first. An exit is
+/// final at once: that process can never present.
+///
+/// `recorded_at` is the launch's own reservation time. A revoke rewrites the
+/// claim's stamp, so a caller that holds an older one measures the deadline from
+/// that instead of from a stamp its own withdrawal moved.
+fn withdrawal(state: State, exited: bool, recorded_at: &str, now_ms: i64) -> Option<&'static str> {
     let overdue = crate::timestamp::timestamp_millis(recorded_at)
         .is_some_and(|recorded| now_ms - recorded >= LAUNCH_DEADLINE_MS);
     match state {
+        State::Captured if exited => Some("the launch's process exited before it presented"),
         State::Revoked if !overdue => Some("the launch was cancelled before it presented"),
         State::Revoked | State::Pending | State::Captured if overdue => {
             Some("the launch did not present within 30 seconds")
@@ -2281,13 +2283,18 @@ fn withdraw_locked(
         return Ok(None);
     }
     let basis = deadline_from.unwrap_or(&execution.recorded_at);
-    let Some(reason) = withdrawal(execution.state, basis, now_ms) else {
+    let exited = execution.exited_at.is_some();
+    let Some(reason) = withdrawal(execution.state, exited, basis, now_ms) else {
         return Ok(None);
     };
     let claim = crate::control_plane::registry::presence::current(registry, registration_id)?
         .filter(|decision| decision.subject_id.is_some())
         .and_then(|decision| read_claim(registry, &decision.claim_id).ok().flatten());
+    // A released claim is a withdrawal already done, except after an exit before
+    // presence: that exit released the claim itself and withdrew nothing.
+    let exited_unpresented = exited && execution.state == State::Captured;
     if let Some(claim) = &claim
+        && !exited_unpresented
         && released(registry, &claim.claim_id)?
     {
         return Ok(None);
@@ -2301,6 +2308,13 @@ fn withdraw_locked(
         cleanup,
     )? {
         return Ok(None);
+    }
+    // Whichever pass withdrew the launch, the edge that asked for it is what its
+    // reader waits on.
+    if let Some(edge) = registry.spawn_edge(&execution.spawn_request_id)?
+        && edge.granted_at.is_none()
+    {
+        registry.record_spawn_withdrawn(&edge.request_id, reason, now_ms)?;
     }
     Ok(Some(reason))
 }
@@ -2343,7 +2357,15 @@ pub fn unclaimed(
     let candidates: Vec<RegistrationId> = {
         let log = registry.events.lock().unwrap_or_else(|e| e.into_inner());
         log.processes()
-            .filter(|(_, facts)| withdrawal(facts.state, &facts.recorded_at, now_ms).is_some())
+            .filter(|(_, facts)| {
+                withdrawal(
+                    facts.state,
+                    facts.exited_at.is_some(),
+                    &facts.recorded_at,
+                    now_ms,
+                )
+                .is_some()
+            })
             .map(|(registration, _)| registration.clone())
             .collect()
     };
@@ -2367,7 +2389,7 @@ pub fn unclaimed(
     )
 }
 
-/// Withdraws a launch whose process never presented and marks its edge, so a
+/// Withdraws a launch whose process never presented, which marks its edge, so a
 /// reader sees an outcome instead of an absence. The edge is marked only once the
 /// process is verifiably gone, so the next pass retries a stop that did not
 /// settle. Returns the claim when the edge was marked, for the caller to close the
@@ -2391,19 +2413,15 @@ pub fn withdraw_unpresented(
     if edge.withdrawn.is_some() {
         return Ok(None);
     }
-    let Some(reason) = withdraw_locked(
+    let withdrawn = withdraw_locked(
         registry,
         &registration_id,
         Some(&edge.recorded_at),
         verifier,
         now_ms,
         &mut cleanup,
-    )?
-    else {
-        return Ok(None);
-    };
-    registry.record_spawn_withdrawn(&edge.request_id, reason, now_ms)?;
-    Ok(Some(registration_id))
+    )?;
+    Ok(withdrawn.map(|_| registration_id))
 }
 
 /// Pi's value-taking flags that a restart keeps, from `pi --help`. Any other flag

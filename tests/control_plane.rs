@@ -3625,6 +3625,175 @@ fn a_launch_that_never_presents_is_withdrawn_and_frees_its_subject() {
     );
 }
 
+/// A verifier for a captured process that has already gone.
+struct Gone;
+
+impl agent_radar::control_plane::registry::ProcessVerifier for Gone {
+    fn inspect(&self, _pid: i32) -> Result<Option<agent_radar::model::ProcessIdentity>, String> {
+        Ok(None)
+    }
+}
+
+/// A spawn edge whose launch captured a process that then exited before it
+/// presented, as a child that fails at startup does. The exit releases the claim.
+fn edge_with_an_exit_before_presence(
+    registry: &agent_radar::control_plane::registry::Registry,
+    request_id: &str,
+) -> agent_radar::control_plane::registry::SpawnEdge {
+    use agent_radar::control_plane::lifecycle::{self, LaunchContext, ManagedMetadata};
+    use agent_radar::control_plane::registry::SpawnRequest;
+
+    let session = "c1a2b3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+    let parent = registry_parent(registry, session);
+    registry
+        .record_spawn(
+            &SpawnRequest {
+                request_id: request_id.into(),
+                parent: parent.registration_id.clone(),
+                parent_session_id: session.into(),
+                parent_subject_id: None,
+            },
+            1_000,
+        )
+        .expect("an edge");
+    let launch = LaunchContext {
+        executable: "/bin/false".into(),
+        argv: Vec::new(),
+        cwd: None,
+        env: BTreeMap::new(),
+    };
+    // A continue reserves its subject's successor claim, which the exit releases.
+    let child_session = random_uuid();
+    let incumbent = lifecycle::enroll_subject(
+        registry,
+        &agent_radar::identity::ClaimId::random(),
+        &agent_radar::identity::RegistrationId::random(),
+        &agent_radar::model::ProcessIdentity {
+            pid: 7,
+            boot_id: "boot".into(),
+            start_ticks: 1,
+        },
+        &child_session,
+        launch.clone(),
+        1,
+    )
+    .expect("an enrolled incumbent");
+    let subject = lifecycle::read_claim(registry, &incumbent)
+        .expect("read incumbent")
+        .expect("the incumbent is recorded")
+        .subject_id;
+    let ticket = lifecycle::create_with_intent(
+        registry,
+        request_id,
+        launch,
+        Some(child_session),
+        Some((subject, incumbent)),
+        ManagedMetadata::default(),
+        1_000,
+    )
+    .expect("a reservation");
+    assert!(ticket.claim_id.is_some(), "the launch holds a claim");
+    registry
+        .attach_execution(request_id, &ticket.registration_id)
+        .expect("attached");
+    lifecycle::capture(
+        registry,
+        &ticket.registration_id,
+        &ticket.correlation,
+        &agent_radar::model::ProcessIdentity {
+            boot_id: "boot".into(),
+            pid: 4_000_000,
+            start_ticks: 42,
+        },
+        &agent_radar::process_control::Effective {
+            cmdline: ["radar", "run", "--launch"].map(String::from).to_vec(),
+            cwd: None,
+            env: BTreeMap::new(),
+        },
+        random_uuid(),
+        2_000,
+    )
+    .expect("captured");
+    assert!(
+        lifecycle::observe_exit(registry, &ticket.registration_id, &Gone, 2_100).expect("observed"),
+        "the exit is verified"
+    );
+    registry
+        .spawn_edge(request_id)
+        .expect("read")
+        .expect("edge")
+}
+
+/// A launch whose process exits before it presents can never present, so the
+/// waiting reader is answered as soon as the exit is verified, not at the deadline.
+#[test]
+fn a_launch_whose_process_exits_before_presenting_is_withdrawn_at_once() {
+    use agent_radar::control_plane::lifecycle;
+    use agent_radar::control_plane::registry::Registry;
+
+    let sandbox = Sandbox::new("launch-exited-early");
+    let registry = Registry::open(&sandbox.state()).expect("a registry");
+    let request_id = "0a00000a-0000-4000-8000-00000000000a";
+    let edge = edge_with_an_exit_before_presence(&registry, request_id);
+
+    let mut cleaned = 0;
+    let withdrawn = lifecycle::withdraw_unpresented(&registry, &edge, &Gone, 2_200, |id| {
+        cleaned += 1;
+        lifecycle::record_pane_cleanup(&registry, id, lifecycle::PaneCleanup::Absent, 2_200)?;
+        Ok(true)
+    })
+    .expect("a pass inside the deadline");
+    assert!(withdrawn.is_some(), "the launch is withdrawn at once");
+    assert_eq!(cleaned, 1, "the pane the dead launch left is retired");
+    let reason = registry
+        .spawn_edge(request_id)
+        .expect("read")
+        .expect("edge")
+        .withdrawn
+        .expect("the edge records an outcome")
+        .reason;
+    assert!(reason.contains("exited before it presented"), "{reason}");
+
+    let (again, _) = lifecycle::unclaimed(&registry, None, 2_000 + 60_000);
+    for registration_id in again {
+        assert_eq!(
+            lifecycle::withdraw_unclaimed(&registry, &registration_id, &Gone, 62_000, |_| {
+                panic!("a withdrawn launch is not withdrawn again")
+            })
+            .expect("a later pass"),
+            None
+        );
+    }
+}
+
+/// Both sweeper passes reach an edged launch, and the claim-keyed one runs
+/// first; whichever withdraws it, the edge's reader is answered.
+#[test]
+fn the_claim_keyed_pass_answers_the_edge_of_a_launch_it_withdraws() {
+    use agent_radar::control_plane::lifecycle;
+    use agent_radar::control_plane::registry::Registry;
+
+    let sandbox = Sandbox::new("launch-exited-claim-pass");
+    let registry = Registry::open(&sandbox.state()).expect("a registry");
+    let request_id = "0a00000b-0000-4000-8000-00000000000b";
+    let edge = edge_with_an_exit_before_presence(&registry, request_id);
+
+    let (due, _) = lifecycle::unclaimed(&registry, None, 2_200);
+    assert_eq!(due, vec![edge.registration_id.clone().expect("attached")]);
+    let reason = lifecycle::withdraw_unclaimed(&registry, &due[0], &Gone, 2_200, |_| Ok(true))
+        .expect("the claim-keyed pass");
+    assert!(reason.is_some());
+    assert!(
+        registry
+            .spawn_edge(request_id)
+            .expect("read")
+            .expect("edge")
+            .withdrawn
+            .is_some(),
+        "the edge is answered by the pass that withdrew its launch"
+    );
+}
+
 /// A recipe launch reserves a claim without a spawn edge, so nothing in the
 /// edge-keyed pass would ever withdraw one: a reservation whose create or launch
 /// was refused would draw a subject row nothing resolves.
