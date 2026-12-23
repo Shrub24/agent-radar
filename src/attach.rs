@@ -49,10 +49,13 @@ pub fn attach_command(
 ) -> Option<(OsString, Vec<OsString>)> {
     let (program, leading) = prefix.split_first()?;
     let mut arguments: Vec<OsString> = leading.iter().map(OsString::from).collect();
+    // `-N`: the server is its unit's, so a terminal opened while it is down
+    // reports that instead of starting a stray server of the same name.
     arguments.extend([
         tmux.clone(),
         OsString::from("-L"),
         OsString::from(server),
+        OsString::from("-N"),
         OsString::from("attach-session"),
         OsString::from("-t"),
         OsString::from(id),
@@ -156,6 +159,7 @@ mod tests {
                 "/nix/store/x/bin/tmux",
                 "-L",
                 "radar",
+                "-N",
                 "attach-session",
                 "-t",
                 "%3"

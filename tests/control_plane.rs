@@ -5723,6 +5723,29 @@ fn cancel_subject(client: &mut Client, request_id: &str, attempt: &Attempt) -> V
     )
 }
 
+/// Waits until `pid` ignores `signal`, read from the kernel's own signal mask.
+fn await_ignored(pid: i32, signal: Signal) {
+    let ignores = || {
+        fs::read_to_string(format!("/proc/{pid}/status"))
+            .ok()
+            .and_then(|status| {
+                let mask = status
+                    .lines()
+                    .find_map(|line| line.strip_prefix("SigIgn:"))?;
+                u64::from_str_radix(mask.trim(), 16).ok()
+            })
+            .is_some_and(|mask| mask & (1 << (signal.as_raw() - 1)) != 0)
+    };
+    let deadline = Instant::now() + DEADLINE;
+    while !ignores() {
+        assert!(
+            Instant::now() < deadline,
+            "process {pid} never ignored {signal:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn await_gone(pid: i32) {
     for _ in 0..500 {
         if !process_exists(pid) {
@@ -8493,8 +8516,11 @@ fn a_supervised_run_takes_pane_input_keeps_its_shell_and_ends_as_its_program_did
 
     // A signal reaches the program through the pane, and the shell takes the
     // terminal back once it is gone.
-    typed(&command("/bin/sh -c 'sleep 30'"));
-    within("the second run started", shows("sleep 30"));
+    // The program prints a line only it computes, because the typed command's own
+    // echo is in the pane at once: a C-c sent before the program runs need not
+    // reach it, and the supervisor ignores one.
+    typed(&command("/bin/sh -c 'echo up-$((2*3)); sleep 30'"));
+    within("the second run started", shows("up-6"));
     server.tmux(&["send-keys", "-t", &raw_pane, "C-c"]);
     // The shell computes this; the terminal's echo of the typed line cannot.
     typed("echo back-$((6*7))");
@@ -10780,6 +10806,9 @@ fn a_launch_whose_process_ignores_term_is_escalated_before_its_pane_is_closed() 
     );
     let pid = captured_identity(&state, &subject.execution).pid;
     let pane = launch_pane(&mut client, &spawn_id);
+    // The capture can precede the program's `trap`, and a TERM sent before it is
+    // an ordinary exit, not one that needs escalating.
+    await_ignored(pid, Signal::TERM);
 
     let cancelled = cancel_subject(&mut client, &random_uuid(), &subject);
     assert_eq!(
@@ -10881,14 +10910,17 @@ fn a_wake_from_a_replaced_server_generation_is_refused() {
     let mut daemon = tmux_daemon(&socket, &state, &server);
     let mut client = Client::dial(&socket);
     let parent = tracked_parent(&mut client);
+    // The program outlives its server, so the only exit there could be to record
+    // is one the wake invents; the sweep would otherwise record its real one.
     let (spawn_id, subject) = tracked_spawn(
         &mut client,
         &state,
         &parent,
-        json!(["-c", "exec sleep 300"]),
+        json!(["-c", "trap '' HUP; exec sleep 300"]),
     );
     let instance = recorded_edge(&state, &spawn_id)["instance"].clone();
     let pid = captured_identity(&state, &subject.execution).pid;
+    await_ignored(pid, Signal::HUP);
 
     server.tmux(&["kill-server"]);
     await_server_exit(&server.name);
@@ -10898,9 +10930,9 @@ fn a_wake_from_a_replaced_server_generation_is_refused() {
         json!({"registration_id": subject.execution, "server": instance}),
     );
     assert_eq!(error_code(&refused), "refused", "{refused}");
+    assert!(process_exists(pid), "the program outlived its server");
     assert!(execution_record(&state, &subject.execution)["exited_at"].is_null());
 
-    await_gone(pid);
     let stopped = stop_subject(&mut client, &random_uuid(), &subject);
     assert_eq!(result_record(&stopped)["outcome"], "completed", "{stopped}");
     let status = daemon.stop(Signal::TERM, DEADLINE);
@@ -11227,8 +11259,22 @@ fn a_radar_creation_answers_with_the_container_it_recorded() {
         .as_str()
         .expect("a container id")
         .to_string();
+    // The read is the container as it stands now, which the daemon's own
+    // topology pass may already have observed since it was created.
     let got = client.call("topology.get", json!({"container_id": id}));
-    assert_eq!(got["result"]["container"], container);
+    for field in [
+        "container_id",
+        "kind",
+        "label",
+        "created_at",
+        "created_by",
+        "binding",
+    ] {
+        assert_eq!(
+            got["result"]["container"][field], container[field],
+            "{field}: {got}"
+        );
+    }
 
     // A label is Radar's own name for a container, so it is bounded and carries
     // no control characters, and both are checked before the backend is asked.
@@ -11362,8 +11408,15 @@ fn a_replayed_creation_answers_with_the_same_container_and_creates_nothing() {
 
     // The same request is the same creation: a caller recovering from a lost
     // answer reads the container it already made and reaches no backend.
+    // The answer is the container as it stands now, which the daemon's own
+    // topology pass may already have observed since it was created.
     let again = client.call_id(&id, "topology.create", params);
-    assert_eq!(again["result"]["container"], container, "{again}");
+    for field in ["container_id", "created_at", "created_by", "binding"] {
+        assert_eq!(
+            again["result"]["container"][field], container[field],
+            "{field}: {again}"
+        );
+    }
     assert_eq!(
         backend.creates().len(),
         1,
@@ -13144,6 +13197,20 @@ fn a_session_switch_frees_its_subject_and_a_duplicate_waits_for_a_fresh_claim() 
         Some(backend(&duplicate, &["wA:p2"])),
     )
     .expect("daemon");
+    // The holder is recorded state: the duplicate is promoted once the daemon's
+    // exit sweep has recorded the incumbent's end, not merely once it ended.
+    let incumbent_execution = taken["result"]["registration_id"]
+        .as_str()
+        .expect("the incumbent's registration")
+        .to_string();
+    let recorded = Instant::now() + DEADLINE;
+    while execution_record(&sandbox.state(), &incumbent_execution)["exited_at"].is_null() {
+        assert!(
+            Instant::now() < recorded,
+            "the incumbent's exit was never recorded"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
     let mut client = Client::dial(daemon.path());
     let resumed = client.call("agent.presence", stale);
     assert_eq!(resumed["result"]["standing"], "granted", "{resumed}");

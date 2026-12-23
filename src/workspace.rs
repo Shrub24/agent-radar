@@ -151,8 +151,9 @@ pub fn launch(config: &Config, session: Option<&str>) -> io::Result<()> {
 
 /// Runs in the inner pane: waits until the agents' server has the session (any
 /// session when none is named), then attaches to it. A fresh server has none
-/// until the operator creates a workspace.
-const WAIT_THEN_ATTACH: &str = r#"printf 'waiting for a workspace\n'; until "$1" -L "$2" has-session ${3:+-t "$3"} 2>/dev/null; do sleep 0.5; done; exec "$1" -L "$2" attach-session ${3:+-t "$3"}"#;
+/// until the operator creates a workspace. `-N` keeps the attach from starting
+/// a stray server if the agents' server ends in between.
+const WAIT_THEN_ATTACH: &str = r#"printf 'waiting for a workspace\n'; until "$1" -L "$2" has-session ${3:+-t "$3"} 2>/dev/null; do sleep 0.5; done; exec "$1" -L "$2" -N attach-session ${3:+-t "$3"}"#;
 
 /// Whether this sidebar was started over a server with no workspace, so it opens
 /// the workspace picker once.

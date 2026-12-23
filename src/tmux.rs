@@ -1135,9 +1135,13 @@ fn operators(listing: &str) -> Result<Vec<Operator<'_>>, String> {
 }
 
 /// The arguments every tmux invocation carries: the server first, so no command
-/// can reach tmux's default server.
+/// can reach tmux's default server, and `-N`, so no command starts one. The
+/// server is its unit's: one started here would live outside that unit, and
+/// while it answers, the unit's own `tmux -D` connects to it instead of serving.
+/// `attach-session` starts a server too, so the observer's retries while the
+/// server is down would otherwise do exactly that.
 fn server_args(server: &str, args: &[&str]) -> Vec<String> {
-    let mut argv = vec!["-L".to_string(), server.to_string()];
+    let mut argv = vec!["-L".to_string(), server.to_string(), "-N".to_string()];
     argv.extend(args.iter().map(|arg| (*arg).to_string()));
     argv
 }
@@ -1472,20 +1476,31 @@ mod tests {
         assert!(TmuxRuntime::new(TmuxConfig::for_server("default")).is_err());
     }
 
+    /// A command that would start a server, against a server that is down, fails
+    /// and leaves no server behind.
     #[test]
-    fn every_command_names_the_server() {
-        for args in [
-            vec!["list-sessions", "-F", SESSION_FORMAT],
-            vec!["list-windows", "-a", "-F", WINDOW_FORMAT],
-            vec!["list-panes", "-a", "-F", PANE_FORMAT],
-            vec!["kill-pane", "-t", "%3"],
-            vec!["select-window", "-t", "%3"],
-        ] {
-            let argv = server_args("probe", &args);
-            assert_eq!(argv[0], "-L");
-            assert_eq!(argv[1], "probe");
-            assert_eq!(argv[2..].len(), args.len());
+    fn no_command_starts_the_server_it_names() {
+        if std::process::Command::new("tmux")
+            .arg("-V")
+            .output()
+            .is_err()
+        {
+            return; // tmux is required for this check; the gate runs it where tmux exists.
         }
+        let server = format!("radar-never-started-{}", std::process::id());
+        let answers = || {
+            std::process::Command::new("tmux")
+                .args(["-L", &server, "-N", "show-options", "-g"])
+                .output()
+                .is_ok_and(|output| output.status.success())
+        };
+        let created = runtime(&server).run(&["new-session", "-d"], &AtomicBool::new(false));
+        let started = answers();
+        let _ = std::process::Command::new("tmux")
+            .args(["-L", &server, "kill-server"])
+            .output();
+        assert!(created.is_err(), "a session was created on {server}");
+        assert!(!started, "a server answers as {server}");
     }
 
     #[test]
