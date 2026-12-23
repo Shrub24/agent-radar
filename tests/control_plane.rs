@@ -3849,7 +3849,10 @@ fn a_reservation_with_no_spawn_edge_is_withdrawn_when_it_never_presents() {
         },
     )
     .expect("a due pass");
-    assert_eq!(reason, Some("the launch did not present within 30 seconds"));
+    assert_eq!(
+        reason.as_deref(),
+        Some("the launch did not present within 30 seconds")
+    );
     assert_eq!(
         retired,
         vec![ticket.registration_id.to_string()],

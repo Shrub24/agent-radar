@@ -2182,22 +2182,51 @@ fn settled(
             .is_none())
 }
 
-/// Why a launch is withdrawn, when it is: it never presented and either its
-/// process exited, its deadline passed or it was cancelled first. An exit is
-/// final at once: that process can never present.
+/// Why a launch that never presented is withdrawn.
+#[derive(Clone, Copy)]
+enum Withdrawal {
+    /// Its process exited, which is final at once: that process can never present.
+    Exited,
+    Cancelled,
+    Overdue,
+}
+
+impl Withdrawal {
+    /// The reason recorded on the edge. An exit names the status its supervisor
+    /// reported, which is what tells a reader why the launch failed.
+    fn reason(self, completion: Option<&Completion>) -> String {
+        match self {
+            Self::Exited => match completion {
+                Some(Completion {
+                    code: Some(code), ..
+                }) => format!("the launch's process exited with code {code} before it presented"),
+                Some(Completion {
+                    signal: Some(signal),
+                    ..
+                }) => format!(
+                    "the launch's process was killed by signal {signal} before it presented"
+                ),
+                _ => "the launch's process exited before it presented".into(),
+            },
+            Self::Cancelled => "the launch was cancelled before it presented".into(),
+            Self::Overdue => "the launch did not present within 30 seconds".into(),
+        }
+    }
+}
+
+/// Whether a launch is withdrawn: it never presented and either its process
+/// exited, its deadline passed or it was cancelled first.
 ///
 /// `recorded_at` is the launch's own reservation time. A revoke rewrites the
 /// claim's stamp, so a caller that holds an older one measures the deadline from
 /// that instead of from a stamp its own withdrawal moved.
-fn withdrawal(state: State, exited: bool, recorded_at: &str, now_ms: i64) -> Option<&'static str> {
+fn withdrawal(state: State, exited: bool, recorded_at: &str, now_ms: i64) -> Option<Withdrawal> {
     let overdue = crate::timestamp::timestamp_millis(recorded_at)
         .is_some_and(|recorded| now_ms - recorded >= LAUNCH_DEADLINE_MS);
     match state {
-        State::Captured if exited => Some("the launch's process exited before it presented"),
-        State::Revoked if !overdue => Some("the launch was cancelled before it presented"),
-        State::Revoked | State::Pending | State::Captured if overdue => {
-            Some("the launch did not present within 30 seconds")
-        }
+        State::Captured if exited => Some(Withdrawal::Exited),
+        State::Revoked if !overdue => Some(Withdrawal::Cancelled),
+        State::Revoked | State::Pending | State::Captured if overdue => Some(Withdrawal::Overdue),
         _ => None,
     }
 }
@@ -2267,7 +2296,7 @@ fn withdraw_locked(
     verifier: &dyn ProcessVerifier,
     now_ms: i64,
     cleanup: &mut impl FnMut(&RegistrationId) -> Result<bool, String>,
-) -> Result<Option<&'static str>, String> {
+) -> Result<Option<String>, String> {
     let Some(execution) = read_process(registry, registration_id)? else {
         return Ok(None);
     };
@@ -2284,9 +2313,10 @@ fn withdraw_locked(
     }
     let basis = deadline_from.unwrap_or(&execution.recorded_at);
     let exited = execution.exited_at.is_some();
-    let Some(reason) = withdrawal(execution.state, exited, basis, now_ms) else {
+    let Some(withdrawal) = withdrawal(execution.state, exited, basis, now_ms) else {
         return Ok(None);
     };
+    let reason = withdrawal.reason(execution.completion.as_ref());
     let claim = crate::control_plane::registry::presence::current(registry, registration_id)?
         .filter(|decision| decision.subject_id.is_some())
         .and_then(|decision| read_claim(registry, &decision.claim_id).ok().flatten());
@@ -2314,7 +2344,7 @@ fn withdraw_locked(
     if let Some(edge) = registry.spawn_edge(&execution.spawn_request_id)?
         && edge.granted_at.is_none()
     {
-        registry.record_spawn_withdrawn(&edge.request_id, reason, now_ms)?;
+        registry.record_spawn_withdrawn(&edge.request_id, &reason, now_ms)?;
     }
     Ok(Some(reason))
 }
@@ -2333,7 +2363,7 @@ pub fn withdraw_unclaimed(
     verifier: &dyn ProcessVerifier,
     now_ms: i64,
     mut cleanup: impl FnMut(&RegistrationId) -> Result<bool, String>,
-) -> Result<Option<&'static str>, String> {
+) -> Result<Option<String>, String> {
     let _presence = registry.presence.lock().unwrap_or_else(|e| e.into_inner());
     withdraw_locked(
         registry,
@@ -4182,6 +4212,45 @@ mod tests {
         assert!(
             !is_attached(&registry, &attachment, 4).unwrap(),
             "and is detached"
+        );
+    }
+
+    /// A launch's supervisor reports its program's status as it exits, and that
+    /// status is the only account a parent gets of why the launch failed.
+    #[test]
+    fn a_launch_that_exits_before_presenting_is_withdrawn_with_its_reported_status() {
+        let scratch = Scratch::new("exited-with-status");
+        let registry = scratch.registry();
+        let ticket = create_with_intent(
+            &registry,
+            SPAWN,
+            launch(),
+            None,
+            None,
+            ManagedMetadata::default(),
+            1,
+        )
+        .expect("reservation");
+        capture(
+            &registry,
+            &ticket.registration_id,
+            &ticket.correlation,
+            &identity(5),
+            &started_as(&launch()),
+            "key".into(),
+            2,
+        )
+        .expect("captured");
+        record_completion(&registry, &identity(5), "key", Some(1), None, 3).expect("reported");
+
+        let reason =
+            withdraw_unclaimed(&registry, &ticket.registration_id, &Uninspected, 4, |_| {
+                Ok(true)
+            })
+            .expect("withdrawn");
+        assert_eq!(
+            reason.as_deref(),
+            Some("the launch's process exited with code 1 before it presented")
         );
     }
 
