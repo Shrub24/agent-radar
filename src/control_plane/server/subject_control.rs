@@ -112,6 +112,26 @@ pub(super) fn run_subject_control(
         ),
         _ => None,
     };
+    // The cancel withdraws its own launch once it has dealt with the pane, so the
+    // launch's reader is answered now and no sweep cleans the same pane alongside.
+    // A stop it could not verify, or a pane it could not settle, leaves the launch
+    // to the overdue sweep rather than stopping it a second time here.
+    let stopped = termination
+        .as_ref()
+        .is_ok_and(|termination| !matches!(termination.exit, subjects::Exit::Unverified(_)));
+    if operation == ops::Operation::Cancel && stopped {
+        let settled = matches!(
+            cleanup,
+            Some(subjects::PaneCleanup::Cleaned | subjects::PaneCleanup::Absent)
+        );
+        if let Err(error) =
+            subjects::withdraw_cancelled(&registry, &execution, verifier.as_ref(), now, |_| {
+                Ok(settled)
+            })
+        {
+            tracing::warn!(%error, %execution, "the cancelled launch was not withdrawn");
+        }
+    }
     // The supervisor's report is read back here rather than at the pane, so a
     // close that removed the pane still reports how the program ended. It is
     // absent when nothing reported: never an error, and never a block.

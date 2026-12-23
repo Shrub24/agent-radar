@@ -4832,6 +4832,13 @@ fn a_stale_socket_file_is_cleared_and_a_live_one_is_reported() {
         // killed daemon leaves.
         let _left = UnixListener::bind(sandbox.socket()).expect("a left socket");
     }
+    // A child another test forks before it execs holds a copy of the listener
+    // until the exec closes it, and the socket answers until then.
+    let deadline = Instant::now() + DEADLINE;
+    while std::os::unix::net::UnixStream::connect(sandbox.socket()).is_ok() {
+        assert!(Instant::now() < deadline, "the left socket still answers");
+        thread::sleep(Duration::from_millis(10));
+    }
     assert!(sandbox.socket().exists());
     assert!(
         sandbox
@@ -5500,6 +5507,12 @@ fn a_tracked_launch_is_cancelled_by_signalling_its_captured_process() {
         "{cancelled:?}"
     );
     assert!(!closed.escalated, "{cancelled:?}");
+    // The cancel withdrew its own launch, so the launch's reader is answered by
+    // the time the cancel is.
+    assert_eq!(
+        recorded_edge(&state, &spawn_id)["withdrawn"]["reason"],
+        "the launch was cancelled before it presented"
+    );
     assert!(
         !Path::new(&format!("/proc/{pid}")).exists(),
         "captured process {pid} still runs"
@@ -10763,6 +10776,17 @@ fn a_reported_code_survives_the_pane_a_close_removes() {
         json!(7),
         "the supervisor's report is the program's status"
     );
+    // The report is a verified exit, so a sweep withdraws the launch while the
+    // pane still runs: its supervisor may not have left yet, so the pane must not
+    // be kept for good. The cancel's revoke waits for that pass to finish.
+    let swept = Instant::now() + DEADLINE;
+    while execution_record(&state, &subject.execution)["state"] != "revoked" {
+        assert!(
+            Instant::now() < swept,
+            "no sweep withdrew the exited launch"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
 
     let cancelled = cancel_subject(&mut client, &random_uuid(), &subject);
     assert_eq!(
@@ -11690,6 +11714,9 @@ fn surviving_agent(sandbox: &Sandbox, keep_scope: bool) -> std::process::Child {
         .stderr(std::process::Stdio::null())
         .spawn()
         .expect("a stubborn process");
+    // A TERM sent before the trap is set ends it, and the close it should outlast
+    // is then over before anything can be tried inside it.
+    await_ignored(child.id() as i32, Signal::TERM);
     let identity = LocalProcfsVerifier
         .inspect(child.id() as i32)
         .expect("procfs")
@@ -12068,13 +12095,25 @@ fn a_branch_close_never_signals_an_execution_placed_under_another_server() {
 fn a_deletion_under_an_ended_serving_instance_forgets_the_records() {
     let (_sandbox, backend, mut daemon, mut client) =
         deletion_setup("topology-delete-replaced", "wA");
-    let (id, request) = created_workspace(&mut client, "wA");
 
     // The handle is now served by another process: pid 1 is not this test's, so
     // the server the container was recorded under is provably gone and its places
-    // went with it.
-    backend.served_by(1);
-    let deletion = client.call("topology.delete", request);
+    // went with it. The daemon's own topology pass forgets such a container too;
+    // when it does so first, the deletion has nothing to forget, so the test
+    // starts over with a fresh container.
+    let (id, deletion) = (0..5)
+        .find_map(|_| {
+            backend.served_by(std::process::id() as i32);
+            let (id, request) = created_workspace(&mut client, "wA");
+            backend.served_by(1);
+            let deletion = client.call("topology.delete", request);
+            let forgotten_first = result_record(&deletion)["outcome"] == "refused"
+                && result_record(&deletion)["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("was removed at"));
+            (!forgotten_first).then_some((id, deletion))
+        })
+        .expect("a deletion that reached the container first");
     assert_eq!(
         result_record(&deletion)["outcome"],
         "completed",

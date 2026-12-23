@@ -1135,11 +1135,8 @@ fn operators(listing: &str) -> Result<Vec<Operator<'_>>, String> {
 }
 
 /// The arguments every tmux invocation carries: the server first, so no command
-/// can reach tmux's default server, and `-N`, so no command starts one. The
-/// server is its unit's: one started here would live outside that unit, and
-/// while it answers, the unit's own `tmux -D` connects to it instead of serving.
-/// `attach-session` starts a server too, so the observer's retries while the
-/// server is down would otherwise do exactly that.
+/// can reach tmux's default server, and `-N`, so no command starts one: the
+/// server belongs to its unit, and one started outside it takes the unit's name.
 fn server_args(server: &str, args: &[&str]) -> Vec<String> {
     let mut argv = vec!["-L".to_string(), server.to_string(), "-N".to_string()];
     argv.extend(args.iter().map(|arg| (*arg).to_string()));

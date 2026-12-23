@@ -66,7 +66,8 @@ fact as `granted_at` on the launch edge. If it has not happened within 30 second
 of `recorded_at`, the daemon revokes the launch and stops its captured process
 through the scope. A captured process that exits before presenting is withdrawn
 as soon as its exit is verified, without waiting for the deadline, and its reason
-names the exit status its supervisor reported. Only after confirming pane cleanup
+names the exit status its supervisor reported. A cancelled launch is withdrawn by
+the cancel itself, before it answers. Only after confirming pane cleanup
 does it record `withdrawn: {at, reason}` and free the subject for another launch. A surviving
 process or uncertain cleanup is not reported as a safe-to-retry failure.
 

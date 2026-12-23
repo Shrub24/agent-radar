@@ -2169,6 +2169,17 @@ pub fn cancel_reservation(
 /// a restart of the daemon does not move.
 const LAUNCH_DEADLINE_MS: i64 = 30_000;
 
+/// Whether the supervisor that reported an execution's exit may still be in its
+/// pane: it reports before it exits, so a live pane is evidence of reuse only
+/// once the launch deadline has passed since the exit.
+pub fn leaving_its_pane(execution: &ProcessRecord, now_ms: i64) -> bool {
+    execution
+        .exited_at
+        .as_deref()
+        .and_then(crate::timestamp::timestamp_millis)
+        .is_some_and(|exited| now_ms - exited < LAUNCH_DEADLINE_MS)
+}
+
 /// Nothing left to withdraw. An unconfirmed pane cleanup keeps it eligible.
 fn settled(
     registry: &Registry,
@@ -2217,15 +2228,24 @@ impl Withdrawal {
 /// Whether a launch is withdrawn: it never presented and either its process
 /// exited, its deadline passed or it was cancelled first.
 ///
+/// A cancel withdraws its own launch (`cancelled`); a pass reaches a revoked
+/// launch only once it is overdue, which recovers a cancel that never finished.
+///
 /// `recorded_at` is the launch's own reservation time. A revoke rewrites the
 /// claim's stamp, so a caller that holds an older one measures the deadline from
 /// that instead of from a stamp its own withdrawal moved.
-fn withdrawal(state: State, exited: bool, recorded_at: &str, now_ms: i64) -> Option<Withdrawal> {
+fn withdrawal(
+    state: State,
+    exited: bool,
+    cancelled: bool,
+    recorded_at: &str,
+    now_ms: i64,
+) -> Option<Withdrawal> {
     let overdue = crate::timestamp::timestamp_millis(recorded_at)
         .is_some_and(|recorded| now_ms - recorded >= LAUNCH_DEADLINE_MS);
     match state {
         State::Captured if exited => Some(Withdrawal::Exited),
-        State::Revoked if !overdue => Some(Withdrawal::Cancelled),
+        State::Revoked if cancelled => Some(Withdrawal::Cancelled),
         State::Revoked | State::Pending | State::Captured if overdue => Some(Withdrawal::Overdue),
         _ => None,
     }
@@ -2293,6 +2313,7 @@ fn withdraw_locked(
     registry: &Registry,
     registration_id: &RegistrationId,
     deadline_from: Option<&str>,
+    cancelled: bool,
     verifier: &dyn ProcessVerifier,
     now_ms: i64,
     cleanup: &mut impl FnMut(&RegistrationId) -> Result<bool, String>,
@@ -2313,7 +2334,7 @@ fn withdraw_locked(
     }
     let basis = deadline_from.unwrap_or(&execution.recorded_at);
     let exited = execution.exited_at.is_some();
-    let Some(withdrawal) = withdrawal(execution.state, exited, basis, now_ms) else {
+    let Some(withdrawal) = withdrawal(execution.state, exited, cancelled, basis, now_ms) else {
         return Ok(None);
     };
     let reason = withdrawal.reason(execution.completion.as_ref());
@@ -2321,10 +2342,12 @@ fn withdraw_locked(
         .filter(|decision| decision.subject_id.is_some())
         .and_then(|decision| read_claim(registry, &decision.claim_id).ok().flatten());
     // A released claim is a withdrawal already done, except after an exit before
-    // presence: that exit released the claim itself and withdrew nothing.
+    // presence or a cancel's own stop: that exit released the claim itself and
+    // withdrew nothing.
     let exited_unpresented = exited && execution.state == State::Captured;
     if let Some(claim) = &claim
         && !exited_unpresented
+        && !cancelled
         && released(registry, &claim.claim_id)?
     {
         return Ok(None);
@@ -2369,6 +2392,29 @@ pub fn withdraw_unclaimed(
         registry,
         registration_id,
         None,
+        false,
+        verifier,
+        now_ms,
+        &mut cleanup,
+    )
+}
+
+/// Withdraws a launch its own cancel revoked, once that cancel has dealt with its
+/// pane: `cleanup` answers whether it did. The cancel is the one owner of its
+/// launch's withdrawal, so its reader is answered when the cancel answers.
+pub fn withdraw_cancelled(
+    registry: &Registry,
+    registration_id: &RegistrationId,
+    verifier: &dyn ProcessVerifier,
+    now_ms: i64,
+    mut cleanup: impl FnMut(&RegistrationId) -> Result<bool, String>,
+) -> Result<Option<String>, String> {
+    let _presence = registry.presence.lock().unwrap_or_else(|e| e.into_inner());
+    withdraw_locked(
+        registry,
+        registration_id,
+        None,
+        true,
         verifier,
         now_ms,
         &mut cleanup,
@@ -2391,6 +2437,7 @@ pub fn unclaimed(
                 withdrawal(
                     facts.state,
                     facts.exited_at.is_some(),
+                    false,
                     &facts.recorded_at,
                     now_ms,
                 )
@@ -2447,6 +2494,7 @@ pub fn withdraw_unpresented(
         registry,
         &registration_id,
         Some(&edge.recorded_at),
+        false,
         verifier,
         now_ms,
         &mut cleanup,
@@ -2815,6 +2863,9 @@ fn revoke_execution(
     registration_id: &RegistrationId,
     now_ms: i64,
 ) -> Result<bool, String> {
+    // A withdrawal pass holds this lock while it reads and revokes the same
+    // launch, so the read here cannot be overtaken by its revoke.
+    let _presence = registry.presence.lock().unwrap_or_else(|e| e.into_inner());
     let Some(execution) = read_process(registry, registration_id)? else {
         return Ok(false);
     };
@@ -4251,6 +4302,68 @@ mod tests {
         assert_eq!(
             reason.as_deref(),
             Some("the launch's process exited with code 1 before it presented")
+        );
+    }
+
+    #[test]
+    fn a_pass_leaves_a_cancelled_launch_to_its_cancel_until_it_is_overdue() {
+        let scratch = Scratch::new("cancel-owns-withdrawal");
+        let registry = scratch.registry();
+        // A continue: the launch reserves its subject's next claim.
+        let reserve = |registry: &Registry| {
+            let first = create(registry, &random_uuid(), launch(), None, 1).expect("incumbent");
+            let subject = first.subject_id.clone().expect("subject");
+            release_claim(registry, first.claim_id.as_ref().unwrap()).expect("release");
+            let incumbent = current_attachment(registry, &subject)
+                .unwrap()
+                .unwrap()
+                .claim_id;
+            let ticket = create_with_intent(
+                registry,
+                &random_uuid(),
+                launch(),
+                Some(random_uuid()),
+                Some((subject, incumbent)),
+                ManagedMetadata::default(),
+                1,
+            )
+            .expect("reservation");
+            assert!(revoke_execution(registry, &ticket.registration_id, 2).expect("revoked"));
+            ticket
+        };
+
+        let ticket = reserve(&registry);
+        let in_flight = ticket.registration_id.clone();
+        let mut cleaned = 0;
+        let passed = withdraw_unclaimed(&registry, &in_flight, &Uninspected, 3, |_| {
+            cleaned += 1;
+            Ok(true)
+        })
+        .expect("a pass");
+        assert_eq!(passed, None, "a pass leaves a cancel in flight alone");
+        assert_eq!(cleaned, 0, "and touches no pane");
+        // The cancel's verified stop released the claim, which withdrew nothing.
+        release_claim(&registry, ticket.claim_id.as_ref().expect("a claim")).expect("released");
+        let withdrawn = withdraw_cancelled(&registry, &in_flight, &Uninspected, 4, |_| Ok(true))
+            .expect("the cancel's own withdrawal");
+        assert_eq!(
+            withdrawn.as_deref(),
+            Some("the launch was cancelled before it presented")
+        );
+
+        // A cancel that never finished is recovered once the launch is overdue.
+        let abandoned = reserve(&registry).registration_id;
+        let recovered = withdraw_unclaimed(
+            &registry,
+            &abandoned,
+            &Uninspected,
+            2 + LAUNCH_DEADLINE_MS,
+            |_| Ok(true),
+        )
+        .expect("a later pass");
+        assert_eq!(
+            recovered.as_deref(),
+            Some("the launch did not present within 30 seconds")
         );
     }
 

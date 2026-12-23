@@ -476,6 +476,7 @@ pub(super) fn cleanup_launch_pane(
     if matches!(intent, CleanupIntent::Retire) && execution.origin != subjects::Origin::Spawned {
         return None;
     }
+    let leaving = subjects::leaving_its_pane(&execution, now_ms);
     let placement = execution.placement?;
     let pane = placement.location.pane?;
     let instance = placement.instance?;
@@ -510,6 +511,11 @@ pub(super) fn cleanup_launch_pane(
             bounded_exit_observation(backend, &pane, stopping, budget),
             Ok(PaneExitObservation::Exited { .. })
         ) {
+        // Nothing is recorded while the supervisor may still be leaving, so the
+        // next pass judges the pane again rather than keeping it for good.
+        if leaving {
+            return None;
+        }
         ResourceEnd::Kept("the dedicated pane no longer reports an exited command".into())
     } else {
         places::remove_place(core, backend, &frozen, stopping, budget, Some(&instance))

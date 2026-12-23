@@ -552,3 +552,37 @@ A captured launch whose exit is verified before it presented is withdrawn on the
 **Reason:** pi-radar's `waitForChild` has no deadline of its own and waits for `granted_at` or `withdrawn`, because the daemon owns the deadline. A child that died at startup released its claim on exit, the edge pass then took the released claim as a finished withdrawal and never marked the edge, and the lead waited forever. The claim-keyed pass runs first in each sweep and withdrew edged launches without marking their edges, which left the same reader unanswered.
 
 **Rejected alternative:** a timeout in pi-radar's launch wait. Rejected: it would decide an outcome the daemon owns and could report failure for a launch the daemon later grants.
+
+## A cancel withdraws its own launch; the sweeper reaches a revoked launch only once it is overdue
+
+**Id:** b1cbd314-0ef0-4c88-a09d-9a66596d507c
+**Type:** decision
+**Status:** active
+**Evidence:** confirmed
+**Source:** intermittent `a_tracked_launch_is_cancelled_by_signalling_its_captured_process` ("can't find pane") and `a_reported_code_survives_the_pane_a_close_removes` failures under load, traced 2026-12-23
+**Verification:** corroborated — `a_pass_leaves_a_cancelled_launch_to_its_cancel_until_it_is_overdue`; the tracked-cancel test reads the edge's `withdrawn` as soon as the cancel answers
+**Revisit when:** a launch is revoked by something other than its own cancel and needs withdrawing sooner than its deadline
+
+`lifecycle.cancel` of an unpresented launch withdraws it after closing its pane: the claim is released and the edge records `withdrawn` before the cancel answers. A sweep pass withdraws a revoked launch only once it is overdue, which recovers a cancel cut off before it finished.
+
+**Reason:** the sweep used to withdraw every revoked launch on its next pass, and it was the only code that marked a cancelled launch's edge. A pass that ran during a cancel cleaned the same pane, and the first outcome recorded was final: either the cancel found the pane gone and recorded "can't find pane", or the sweep's retire check ran before the launch's supervisor had exited and recorded the pane as kept, which leaks it.
+
+**Rejected alternative:** serialize the two cleanups. Tried and reverted: it made the sweep's early "kept" outcome win more often, so the pane leaked in 5 of 15 loaded runs.
+
+**Rejected alternative:** an in-flight set of cancels the sweep skips, as `closing` holds places. It adds state to keep two owners of one cleanup, where one owner is enough.
+
+## A launch's pane is judged reused only once the launch deadline has passed since its exit
+
+**Id:** 8802364f-ecfb-4d70-95f9-f3eff2549697
+**Type:** decision
+**Status:** active
+**Evidence:** confirmed
+**Source:** `a_reported_code_survives_the_pane_a_close_removes` leaking its pane under load once early-exit withdrawal existed, traced 2026-12-23
+**Verification:** corroborated — that test waits for the sweep's withdrawal before cancelling, and fails with the deferral removed
+**Revisit when:** the supervisor's own exit is recorded, which would make a live pane after it direct evidence of reuse
+
+A retire that finds the launch's pane still running, within the launch deadline of the execution's verified exit, records nothing and leaves the pane to the next pass; after that it records the pane as kept. A cancel's revoke takes the presence lock a withdrawal pass holds, so it waits for a pass already withdrawing the same launch.
+
+**Reason:** a supervisor reports its program's end, which is a verified exit, before it exits itself. With withdrawal at the exit, a sweep could judge the pane in that window, find it running and record it kept, which is final, so the pane leaked. Without the lock, a cancel and a pass could both read the launch as unrevoked, and the second revoke failed the cancel with "invalid lifecycle transition".
+
+**Rejected alternative:** a short bounded wait for the pane to die before judging it. Rejected: any fixed wait is a guess at the supervisor's exit latency, and the next pass already retries.

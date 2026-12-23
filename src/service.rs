@@ -461,27 +461,18 @@ mod tests {
     fn a_refused_unit_operation_names_the_unit_and_the_action() {
         // A systemctl that always refuses: the message must name what was asked
         // for, because the operator's next step depends on which part failed.
-        let refusing = format!(
-            "{}/radar-refusing-systemctl",
-            std::env::temp_dir().display()
+        // It is checked in, not written here: a script written and run while
+        // another test forks can be refused as `Text file busy`.
+        let refusing = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/systemctl-refusing.sh"
         );
-        std::fs::write(
-            &refusing,
-            "#!/bin/sh\necho 'Job failed. See journal.' >&2\nexit 1\n",
-        )
-        .expect("write a refusing systemctl");
-        let mut permissions = std::fs::metadata(&refusing)
-            .expect("stat the script")
-            .permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-        std::fs::set_permissions(&refusing, permissions).expect("make it executable");
         // SAFETY: the variable is read only by the call under test, which runs in
         // this test's own process before any other test can observe it.
-        unsafe { std::env::set_var("RADAR_SYSTEMCTL", &refusing) };
+        unsafe { std::env::set_var("RADAR_SYSTEMCTL", refusing) };
         let restart = daemon_command("restart");
         let start = server_command("start", "radar");
         unsafe { std::env::remove_var("RADAR_SYSTEMCTL") };
-        let _ = std::fs::remove_file(&refusing);
 
         assert_eq!(restart.1, 1, "{}", restart.0);
         assert!(restart.0.contains("restarting"), "{}", restart.0);
