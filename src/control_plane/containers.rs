@@ -580,6 +580,8 @@ impl ReconcileOutcome {
 /// Paging is fair rather than a sorted prefix: the pass resumes after the last
 /// container it examined and reports where to continue in `next_after`, so a
 /// record set larger than one page is covered over successive passes.
+///
+/// `at` is when the inventory was listed, and stamps what this pass observed.
 pub fn reconcile(
     registry: &Registry,
     inventory: &Inventory,
@@ -602,6 +604,15 @@ pub fn reconcile(
         // A removed container is history, and a container with no binding has
         // nothing to reconcile: neither is observed again.
         if previous.removed_at.is_some() || previous.binding.is_none() {
+            outcome.skipped += 1;
+            continue;
+        }
+        // A creation records its container only once the place exists, so a
+        // listing read before the record says nothing about that place.
+        if crate::timestamp::timestamp_millis(&previous.created_at)
+            .zip(crate::timestamp::timestamp_millis(at))
+            .is_some_and(|(created, listed)| created >= listed)
+        {
             outcome.skipped += 1;
             continue;
         }
@@ -984,6 +995,49 @@ mod tests {
             Inventory::from_observation(&observation, &backend(), Some(incarnation(42))),
             inventory(42, &["wA"], &["wA:p1"])
         );
+    }
+
+    /// A listing taken before a creation was recorded does not show the place it
+    /// made, so it is no evidence the place is gone; a later listing is.
+    #[test]
+    fn a_listing_older_than_a_record_does_not_retire_it() {
+        let (registry, directory) = scratch_registry();
+        let created_at = crate::control_plane::store::format_millis(10_000);
+        let workspace = record_created(
+            &registry,
+            Confirmed {
+                id: crate::control_plane::store::random_uuid(),
+                recipe: false,
+                request: &CreateRequest::Workspace {
+                    directory: None,
+                    focus: None,
+                },
+                created: &CreatedLocation {
+                    workspace_id: Some("w8".into()),
+                    ..CreatedLocation::default()
+                },
+                backend: &backend(),
+                incarnation: Some(incarnation(42)),
+                label: Some("nix-fleet".into()),
+                created_by: None,
+            },
+            &created_at,
+        )
+        .expect("a recorded container")
+        .remove(0);
+        let without_it = inventory(42, &[], &[]);
+        let at = |ms| crate::control_plane::store::format_millis(ms);
+
+        let earlier = reconcile(&registry, &without_it, None, &at(9_950), 16).expect("a pass");
+        assert_eq!(earlier.gone, 0, "{earlier:?}");
+        let kept = read(&registry, &workspace.id)
+            .expect("a read")
+            .expect("a record");
+        assert!(kept.removed_at.is_none(), "{kept:?}");
+
+        let later = reconcile(&registry, &without_it, None, &at(10_050), 16).expect("a pass");
+        assert_eq!(later.gone, 1, "{later:?}");
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     /// A server that replaces the one a pane was recorded under retires that

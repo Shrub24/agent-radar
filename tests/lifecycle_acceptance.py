@@ -211,7 +211,7 @@ class Acceptance:
 
     def delete_tab(self, window, panes):
         tab = f"tmux:{self.server}:{window}"
-        members = [{"pane_id": f"tmux:{self.server}:{pane}", "occupant": None}
+        members = [{"pane_id": f"tmux:{self.server}:{pane}"}
                    for pane in sorted(panes)]
         result = self.call("mux.close", {"request": {
             "target": {"tab": tab},
@@ -407,7 +407,7 @@ def main():
         result = accept.call("topology.delete", {"request": {
             "container_id": container["container_id"],
             "frozen": {"target": {"pane": pane},
-                       "identity": {"pane": {"pane_id": pane, "occupant": None}}}}})
+                       "identity": {"pane": {"pane_id": pane}}}}})
         assert result["request"]["outcome"] == "completed", result
         eventually(lambda: second not in accept.tmux("list-panes", "-a", "-F", "#{pane_id}").splitlines(),
                    "container close did not remove its pane")
@@ -478,7 +478,7 @@ def main():
         target = f"tmux:{accept.server}:{panes[0]}"
         closed = accept.call("mux.close", {"request": {
             "target": {"pane": target},
-            "identity": {"pane": {"pane_id": target, "occupant": None}}}, "requester": "acceptance"})
+            "identity": {"pane": {"pane_id": target}}}, "requester": "acceptance"})
         assert closed["request"]["outcome"] == "completed", closed
         execution, = closed["request"]["closed"]["executions"]
         assert execution["registration_id"] == created["registration_id"], closed
@@ -535,7 +535,7 @@ def main():
             "container_id": nested["container_id"],
             "frozen": {"target": {"workspace": handle},
                        "identity": {"workspace": {"workspace_id": handle, "members": [
-                           {"pane_id": f"tmux:{accept.server}:{pane}", "occupant": None}
+                           {"pane_id": f"tmux:{accept.server}:{pane}"}
                            for pane in sorted(members)]}}}}})
         assert result["request"]["outcome"] == "completed", result
         for unit in units:

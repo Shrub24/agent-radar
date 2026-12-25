@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AgentObservation, FleetObservation, SessionIdentity};
+use crate::model::{AgentObservation, FleetObservation};
 use crate::observation::RetainedAgent;
 use crate::runtime::CloseTarget;
 
@@ -129,23 +129,10 @@ pub struct CloseRequest {
     pub identity: TargetIdentity,
 }
 
-/// What was observed on a pane, normalized for identity comparison.
-///
-/// Only identity-bearing fields: the registration and its owner-published run.
-/// Display titles are deliberately absent, so a cosmetic retitle is not a new
-/// occupant.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentIdentity {
-    pub registration_id: crate::identity::RegistrationId,
-    pub session: Option<SessionIdentity>,
-    pub run: Option<String>,
-}
-
 /// One pane and what occupied it when the target was frozen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaneIdentity {
     pub pane_id: String,
-    pub occupant: Option<AgentIdentity>,
     /// The occupant the observation named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration_id: Option<crate::identity::RegistrationId>,
@@ -236,19 +223,6 @@ fn pane_identity(inventory: &FleetObservation, pane_id: &str) -> PaneIdentity {
         registration_id: inventory
             .pane(pane_id)
             .and_then(|pane| pane.registration_id.clone()),
-        occupant: inventory
-            .agents
-            .iter()
-            .find(|agent| agent.location.pane_id == pane_id)
-            .map(registration_identity),
-    }
-}
-
-fn registration_identity(agent: &AgentObservation) -> AgentIdentity {
-    AgentIdentity {
-        registration_id: agent.registry.agent.registration.registration_id.clone(),
-        session: agent.session.clone(),
-        run: agent.facts.run.clone(),
     }
 }
 

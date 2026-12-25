@@ -19,7 +19,7 @@ fn main() -> io::Result<()> {
     }
     if let Some(agent_radar::cli::Invocation::Present { interaction }) = &cli.invocation {
         let result = run_presenter(interaction);
-        disable_mouse_capture();
+        disable_input_modes();
         return result.and(ratatui::try_restore());
     }
     let sidebar = match &cli.invocation {
@@ -29,7 +29,7 @@ fn main() -> io::Result<()> {
     };
     if let Some(sidebar) = sidebar {
         let result = run(sidebar);
-        disable_mouse_capture();
+        disable_input_modes();
         let restored = ratatui::try_restore();
         return result.and(restored);
     }
@@ -501,6 +501,7 @@ fn run_presenter(interaction: &str) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("daemon has no observation service"))?;
     let wake = Wake::default();
     let mut terminal = ratatui::try_init()?;
+    enable_input_modes(PASTE_ON);
     let runtime = session_runtime()?;
     runtime.block_on(async {
     let mut client = UiClient::presenter(
@@ -955,12 +956,12 @@ fn run(sidebar: bool) -> io::Result<()> {
     // The dashboard owns the terminal, so its diagnostics go to a file.
     let log_note = agent_radar::log::init_dashboard(&agent_radar::log::dashboard_log_path()).err();
     let mut terminal = ratatui::try_init()?;
-    enable_mouse_capture();
+    enable_input_modes(&format!("{MOUSE_ON}{PASTE_ON}"));
     // The panic path restores the terminal through the hook `try_init` installed;
-    // mouse capture is Radar's own state, so it is released ahead of that hook.
+    // these modes are Radar's own state, so they are released ahead of that hook.
     let restore_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        disable_mouse_capture();
+        disable_input_modes();
         restore_hook(info);
     }));
     let Some(selected) = await_daemon(&mut terminal)? else {
@@ -1161,6 +1162,10 @@ fn run(sidebar: bool) -> io::Result<()> {
                         }
                         dirty = true;
                     }
+                    Event::Paste(text) => {
+                        app.handle_paste(&text);
+                        dirty = true;
+                    }
                     Event::Resize(_, _) => dirty = true,
                     _ => {}
                 }
@@ -1248,25 +1253,26 @@ fn perform(
     None
 }
 
-/// Turns mouse capture on. A wheel turn and a click only arrive while it is on,
-/// and what it costs is the terminal's own text selection: with capture on,
-/// dragging selects nothing until the terminal's bypass key is held.
-fn enable_mouse_capture() {
-    // Clicks and the wheel only (1000) in SGR coordinates (1006). Any-motion
-    // tracking (1003) makes the terminal report every pointer movement, which
-    // lags the pointer over the window and is used for nothing here.
-    let _ = std::io::Write::write_all(&mut std::io::stdout(), MOUSE_ON.as_bytes())
+/// Turns on the terminal input modes a view reads.
+fn enable_input_modes(modes: &str) {
+    let _ = std::io::Write::write_all(&mut std::io::stdout(), modes.as_bytes())
         .and_then(|()| std::io::Write::flush(&mut std::io::stdout()));
 }
 
+/// Mouse capture: clicks and the wheel only (1000) in SGR coordinates (1006).
+/// Any-motion tracking (1003) makes the terminal report every pointer movement,
+/// which lags the pointer over the window and is used for nothing here. Its cost
+/// is the terminal's own text selection, which then needs the bypass key held.
 const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1006h";
-const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1000l";
+/// Bracketed paste (2004): pasted text arrives as one paste rather than as keys,
+/// each of which would run its command.
+const PASTE_ON: &str = "\x1b[?2004h";
+const INPUT_MODES_OFF: &str = "\x1b[?2004l\x1b[?1006l\x1b[?1000l";
 
-/// Releases mouse capture. Every exit path calls this: quitting, an error from
-/// the loop, and the panic hook above.
-fn disable_mouse_capture() {
-    let _ = std::io::Write::write_all(&mut std::io::stdout(), MOUSE_OFF.as_bytes())
-        .and_then(|()| std::io::Write::flush(&mut std::io::stdout()));
+/// Releases every input mode either view turned on. Every exit path calls this:
+/// quitting, an error from the loop, and the panic hook above.
+fn disable_input_modes() {
+    enable_input_modes(INPUT_MODES_OFF);
 }
 
 /// Where a focus stands while a terminal is being opened for it.

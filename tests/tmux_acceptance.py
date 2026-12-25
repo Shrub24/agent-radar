@@ -376,6 +376,7 @@ class Fleet:
         check(self.dashboard.poll() == 0, f"dashboard exit {self.dashboard.returncode}")
         check(b"\x1b[?1049l" in self.seen, "the alternate screen was not restored")
         check(b"\x1b[?1006l" in self.seen, "mouse capture was not released")
+        check(b"\x1b[?2004l" in self.seen, "bracketed paste was not released")
         check(termios.tcgetattr(self.slave) == self.original_termios,
               "the terminal's input modes changed")
         deadline = time.monotonic() + timeout
@@ -479,6 +480,9 @@ def accept(binary, dump=False):
         check(b"Fleet" not in fleet.seen, "a fleet was drawn without a daemon")
         fleet.start_daemon()
         fleet.expect(b"Fleet")
+        # The terminal brackets a paste only for a program that asked, and an
+        # unbracketed paste arrives as keys, each running its command.
+        check(b"\x1b[?2004h" in fleet.seen, "bracketed paste was not turned on")
         fleet.quit_dashboard()
         os.close(fleet.master)
         os.close(fleet.slave)

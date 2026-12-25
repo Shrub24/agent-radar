@@ -99,13 +99,11 @@ pub(super) fn execute_close(
     run_close(request, close_request, requester, core, verification)
 }
 
-/// The part of the frozen identity the backend inventory can check. Occupants are
-/// fenced by the claim, placement and [`occupants_current`] checks instead.
+/// The part of the frozen identity the backend inventory can check: its panes. A
+/// backend names no occupant, so occupants are fenced by the claim, placement and
+/// [`occupants_current`] checks instead.
 fn backend_comparable(request: &CloseRequest) -> lifecycle::TargetIdentity {
     let mut identity = request.identity.clone();
-    if let (Some(_), lifecycle::TargetIdentity::Pane(pane)) = (&request.execution, &mut identity) {
-        pane.occupant = None;
-    }
     for pane in identity.panes_mut() {
         pane.registration_id = None;
     }
@@ -601,15 +599,13 @@ pub(super) fn run_creation(
     }
     // What the caller asked for, or the daemon's own choice when it said nothing.
     // A create dispatched unfocused is followed by a focus of what it made, so a
-    // backend never moves the operator as a side effect of creating. A workspace
-    // is exempt: tmux focuses one by switching a client, which a create cannot
-    // do, so the follow-up focus is the only place that can.
+    // backend never moves the operator as a side effect of creating.
     let focus = match &create {
-        CreateRequest::Workspace { .. } => false,
-        CreateRequest::Tab { focus, .. } | CreateRequest::PaneSplit { focus, .. } => {
-            focus.unwrap_or_else(|| locked(core).config.focus_created)
-        }
-    };
+        CreateRequest::Workspace { focus, .. }
+        | CreateRequest::Tab { focus, .. }
+        | CreateRequest::PaneSplit { focus, .. } => focus,
+    }
+    .unwrap_or_else(|| locked(core).config.focus_created);
     if let Some(recipe) = &recipe
         && let Err(refusal) = preflight_recipe(core, &create, recipe)
     {
@@ -757,25 +753,29 @@ pub(super) fn run_creation(
             // move a client is reported and never changes the creation's outcome
             // or repeats it.
             if focus && matches!(outcome, RequestOutcome::Completed) {
-                match created.pane_id.as_deref() {
-                    Some(pane) => match backend.focus(&Target::Pane(pane.to_string()), &cancel) {
-                        FocusOutcome::Completed => {}
-                        FocusOutcome::NoClient => {
-                            notes.push(format!(
-                                "the created pane was not focused: {}",
+                let target = match &create {
+                    CreateRequest::Workspace { .. } => {
+                        created.workspace_id.clone().map(Target::Workspace)
+                    }
+                    _ => created.pane_id.clone().map(Target::Pane),
+                };
+                match target {
+                    Some(target) => {
+                        let place = target.description();
+                        match backend.focus(&target, &cancel) {
+                            FocusOutcome::Completed => {}
+                            FocusOutcome::NoClient => notes.push(format!(
+                                "the created {place} was not focused: {}",
                                 crate::runtime::NO_CLIENT
-                            ));
+                            )),
+                            FocusOutcome::Refused(message) => notes
+                                .push(format!("the created {place} was not focused: {message}")),
+                            FocusOutcome::Unknown(message) => notes.push(format!(
+                                "the focus of the created {place} is unknown: {message}"
+                            )),
                         }
-                        FocusOutcome::Refused(message) => {
-                            notes.push(format!("the created pane was not focused: {message}"));
-                        }
-                        FocusOutcome::Unknown(message) => {
-                            notes.push(format!(
-                                "the focus of the created pane is unknown: {message}"
-                            ));
-                        }
-                    },
-                    None => notes.push("the creation named no pane to focus".to_string()),
+                    }
+                    None => notes.push("the creation named no place to focus".to_string()),
                 }
             }
             let note = (!notes.is_empty()).then(|| notes.join("; "));
@@ -1349,25 +1349,46 @@ pub(super) fn write_deleted(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lifecycle::{AgentIdentity, PaneIdentity, TargetIdentity};
+    use crate::lifecycle::{PaneIdentity, TargetIdentity};
 
-    fn request(execution: bool) -> CloseRequest {
+    fn request() -> CloseRequest {
         CloseRequest {
             target: crate::CloseTarget::Pane("p".into()),
-            execution: execution.then(|| crate::control_plane::command::Subject {
-                subject_id: SubjectId::random(),
-                claim_id: ClaimId::random(),
-            }),
+            execution: None,
             identity: TargetIdentity::Pane(PaneIdentity {
                 pane_id: "p".into(),
                 registration_id: None,
-                occupant: Some(AgentIdentity {
-                    registration_id: RegistrationId::random(),
-                    session: None,
-                    run: None,
-                }),
             }),
         }
+    }
+
+    /// What the operator confirmed names occupants a backend listing never does,
+    /// so the backend check reads only the panes: the same panes still match, and
+    /// one more does not.
+    #[test]
+    fn a_backend_listing_is_compared_by_its_panes_alone() {
+        let mut seen = crate::model::testing::fleet();
+        seen.panes[0].registration_id = Some(RegistrationId::random());
+        let tab = crate::CloseTarget::Tab(seen.panes[0].location.tab_id.clone());
+        let confirmed = CloseRequest {
+            identity: lifecycle::identity(&seen, &tab),
+            target: tab,
+            execution: None,
+        };
+        let mut listed = crate::model::testing::fleet();
+        listed.agents.clear();
+        for pane in &mut listed.panes {
+            pane.registration_id = None;
+        }
+        assert!(lifecycle::matches(&listed, &backend_comparable(&confirmed)));
+
+        let mut added = listed.panes[0].clone();
+        added.location.pane_id = format!("{}-new", added.location.pane_id);
+        listed.panes.push(added);
+        assert!(!lifecycle::matches(
+            &listed,
+            &backend_comparable(&confirmed)
+        ));
     }
 
     #[test]
@@ -1400,7 +1421,7 @@ mod tests {
         };
         subjects::place(&registry, &ticket.registration_id, placed_at("p"), 1001).unwrap();
         let naming = |registration: RegistrationId| {
-            let mut close = request(false);
+            let mut close = request();
             if let TargetIdentity::Pane(pane) = &mut close.identity {
                 pane.registration_id = Some(registration);
             }
@@ -1428,23 +1449,5 @@ mod tests {
         );
         drop(registry);
         let _ = std::fs::remove_dir_all(directory);
-    }
-
-    #[test]
-    fn a_named_execution_is_not_compared_by_occupant_but_a_bare_pane_is() {
-        let TargetIdentity::Pane(named) = backend_comparable(&request(true)) else {
-            panic!("a pane stays a pane");
-        };
-        assert!(
-            named.occupant.is_none(),
-            "the claim fences a named execution"
-        );
-        let TargetIdentity::Pane(bare) = backend_comparable(&request(false)) else {
-            panic!("a pane stays a pane");
-        };
-        assert!(
-            bare.occupant.is_some(),
-            "drift in a bare pane stays refused"
-        );
     }
 }

@@ -298,8 +298,6 @@ impl RuntimeProvider for GatedBackend {
     }
 }
 
-/// One workspace and one tab, with the listed panes and the agents the close
-/// policy reads. `Some(managed)` is a Pi pane publishing (or not publishing)
 /// A joined registration on `pane_id`, as the close policy reads it.
 fn registered_on(pane_id: &str) -> agent_radar::registry_observation::RegistryView {
     use agent_radar::registry_observation::{Binding, RegistryView};
@@ -329,13 +327,9 @@ fn registered_on(pane_id: &str) -> agent_radar::registry_observation::RegistryVi
     }
 }
 
-/// owner metadata; `None` is a bare pane with no agent on it.
-fn close_inventory(tab_id: &str, occupants: &[(&str, Option<bool>)]) -> FleetObservation {
-    let location = |pane_id: &str| Location {
-        workspace_id: "wA".into(),
-        tab_id: tab_id.into(),
-        pane_id: pane_id.into(),
-    };
+/// A backend's listing of one tab: its panes, and never an agent, which a
+/// backend does not know of.
+fn close_inventory(tab_id: &str, panes: &[&str]) -> FleetObservation {
     FleetObservation {
         focus: Default::default(),
         containers: Vec::new(),
@@ -352,30 +346,21 @@ fn close_inventory(tab_id: &str, occupants: &[(&str, Option<bool>)]) -> FleetObs
             label: None,
             number: Some(1),
         }],
-        panes: occupants
+        panes: panes
             .iter()
-            .map(|(pane_id, _)| Pane {
-                location: location(pane_id),
+            .map(|pane_id| Pane {
+                location: Location {
+                    workspace_id: "wA".into(),
+                    tab_id: tab_id.into(),
+                    pane_id: (*pane_id).into(),
+                },
                 label: None,
                 title: None,
                 current_path: None,
                 registration_id: None,
             })
             .collect(),
-        agents: occupants
-            .iter()
-            .filter_map(|(pane_id, occupant)| {
-                occupant.map(|_registered| AgentObservation {
-                    location: location(pane_id),
-                    status: None,
-                    session: None,
-                    facts: HerdsmanFacts {
-                        ..Default::default()
-                    },
-                    registry: registered_on(pane_id),
-                })
-            })
-            .collect(),
+        agents: Vec::new(),
     }
 }
 
@@ -3276,7 +3261,7 @@ fn frozen_pane(pane_id: &str) -> Value {
     json!({
         "request": {
             "target": {"pane": pane_id},
-            "identity": {"pane": {"pane_id": pane_id, "occupant": null}},
+            "identity": {"pane": {"pane_id": pane_id}},
         }
     })
 }
@@ -4412,7 +4397,8 @@ fn a_request_id_is_at_most_once_across_methods() {
     // Same id, same target, different contents: the occupant differs, so the
     // stored request does not describe this one.
     let mut changed_contents = frozen_pane("pane:3");
-    changed_contents["request"]["identity"]["pane"]["occupant"] = json!({"registration_id": "00000000-0000-4000-8000-0000000000a4", "session": null, "run": null});
+    changed_contents["request"]["identity"]["pane"]["registration_id"] =
+        json!("00000000-0000-4000-8000-0000000000a4");
     let reordered = client.call_id(&id, "mux.close", changed_contents);
     assert_eq!(error_code(&reordered), "refused");
     daemon.stop();
@@ -7006,7 +6992,7 @@ fn stopping_the_daemon_cancels_an_in_flight_focus_into_a_durable_unknown() {
 #[test]
 fn a_registration_without_execution_placement_never_invents_an_exit() {
     let sandbox = Sandbox::new("close-registered");
-    let inventory = close_inventory("wA:t1", &[("wA:p1", None), ("wA:p2", None)]);
+    let inventory = close_inventory("wA:t1", &["wA:p1", "wA:p2"]);
     let backend = CloseBackend::new(Ok(inventory.clone()), CloseAnswer::Completed);
     let mut daemon = sandbox.daemon_with(backend.clone());
     let mut client = Client::dial(daemon.path());
@@ -7046,61 +7032,6 @@ fn a_registration_without_execution_placement_never_invents_an_exit() {
     daemon.stop();
 }
 
-/// Confirmed Close no longer routes through an owner-file protocol. A managed
-/// label does not block resource removal or count as verified execution exit.
-#[test]
-fn a_confirmed_tab_close_needs_no_owner_file_routing() {
-    let sandbox = Sandbox::new("close-mixed-tab");
-    let inventory = close_inventory("wA:t1", &[("wA:p1", None), ("wA:p2", Some(true))]);
-    let backend = CloseBackend::new(Ok(inventory.clone()), CloseAnswer::Completed);
-    let mut daemon = sandbox.daemon_with(backend.clone());
-    let mut client = Client::dial(daemon.path());
-
-    let target = CloseTarget::Tab("wA:t1".into());
-    let response = client.call("mux.close", frozen_from(&inventory, target.clone()));
-    assert_eq!(
-        result_record(&response)["outcome"],
-        "completed",
-        "{response}"
-    );
-    assert_eq!(result_record(&response)["target"], "wA:t1");
-    assert_eq!(
-        result_record(&response)["closed"]["executions"],
-        json!([]),
-        "a place that hosted no execution reports none: {response}"
-    );
-    assert!(
-        backend.told_to_close(&target),
-        "the confirmed tab was not removed"
-    );
-    daemon.stop();
-}
-
-/// The operator confirmed what was in the pane; a different occupant by the time
-/// the daemon looks is drift, and drift is never closed.
-#[test]
-fn a_replaced_occupant_is_refused_as_changed() {
-    let sandbox = Sandbox::new("close-drifted");
-    let confirmed = close_inventory("wA:t1", &[("wA:p1", Some(true))]);
-    let now = close_inventory("wA:t1", &[("wA:p1", None)]);
-    let backend = CloseBackend::new(Ok(now), CloseAnswer::Completed);
-    let mut daemon = sandbox.daemon_with(backend.clone());
-    let mut client = Client::dial(daemon.path());
-
-    let target = CloseTarget::Pane("wA:p1".into());
-    let response = client.call("mux.close", frozen_from(&confirmed, target.clone()));
-    assert_eq!(result_record(&response)["outcome"], "refused");
-    assert_eq!(
-        result_record(&response)["message"],
-        "the selected place changed: nothing was closed"
-    );
-    assert!(
-        !backend.told_to_close(&target),
-        "the backend was asked anyway"
-    );
-    daemon.stop();
-}
-
 /// An inventory the backend cannot read proves nothing about ownership, so the
 /// close is refused rather than attempted.
 #[test]
@@ -7133,7 +7064,7 @@ fn an_unreadable_inventory_refuses_the_close() {
 #[test]
 fn an_unchanged_unmanaged_pane_closes_once() {
     let sandbox = Sandbox::new("close-pane");
-    let inventory = close_inventory("wA:t1", &[("wA:p1", None), ("wA:p2", None)]);
+    let inventory = close_inventory("wA:t1", &["wA:p1", "wA:p2"]);
     let backend = CloseBackend::new(Ok(inventory.clone()), CloseAnswer::Completed);
     let mut daemon = sandbox.daemon_with(backend.clone());
     let mut client = Client::dial(daemon.path());
@@ -7163,7 +7094,7 @@ fn an_unchanged_unmanaged_pane_closes_once() {
 #[test]
 fn an_unchanged_unmanaged_tab_closes_once() {
     let sandbox = Sandbox::new("close-tab");
-    let inventory = close_inventory("wA:t1", &[("wA:p1", None), ("wA:p2", None)]);
+    let inventory = close_inventory("wA:t1", &["wA:p1", "wA:p2"]);
     let backend = CloseBackend::new(Ok(inventory.clone()), CloseAnswer::Completed);
     let mut daemon = sandbox.daemon_with(backend.clone());
     let mut client = Client::dial(daemon.path());
@@ -7182,7 +7113,7 @@ fn an_unchanged_unmanaged_tab_closes_once() {
 #[test]
 fn an_uncertain_close_stays_unknown_and_suppresses_the_target() {
     let sandbox = Sandbox::new("close-unknown");
-    let inventory = close_inventory("wA:t1", &[("wA:p1", None)]);
+    let inventory = close_inventory("wA:t1", &["wA:p1"]);
     let backend = CloseBackend::new(
         Ok(inventory.clone()),
         CloseAnswer::Unknown("herdr timed out after 5s".into()),
@@ -7225,7 +7156,7 @@ fn an_uncertain_close_stays_unknown_and_suppresses_the_target() {
 fn stopping_the_daemon_cancels_an_in_flight_close_into_a_durable_unknown() {
     let sandbox = Sandbox::new("close-stop-unknown");
     let (gate, rendezvous) = Rendezvous::new();
-    let inventory = close_inventory("wA:t1", &[("wA:p1", None)]);
+    let inventory = close_inventory("wA:t1", &["wA:p1"]);
     let backend = CloseBackend::new(
         Ok(inventory.clone()),
         CloseAnswer::Unknown("herdr did not answer before the daemon stopped".into()),
@@ -9906,7 +9837,7 @@ fn the_daemon_client_serves_every_method_over_a_real_socket() {
     // A fleet with a bare pane, so the close the client drives is one the daemon's
     // own containment check can prove unmanaged: a Pi pane publishing no owner
     // metadata is deliberately neither managed nor closable.
-    let fleet = close_inventory("wA:t1", &[("wA:p1", None), ("wA:p2", None)]);
+    let fleet = close_inventory("wA:t1", &["wA:p1", "wA:p2"]);
     let backend = ClientBackend::new(CLIENT_PRIMITIVES).observing(fleet.clone());
     let mut daemon = sandbox.daemon_with(backend.clone());
     let client = DaemonRuntime::handshake(daemon.path()).expect("the daemon is usable");
@@ -10237,8 +10168,8 @@ fn the_clients_error_mapping_keeps_dispatch_certainty() {
     // result is not confirmed. On the close path that must reach the caller as
     // an unestablished effect: reading it as a refusal would license a retry of
     // a close that may already have happened.
-    let inventory = serde_json::to_value(close_inventory("wA:t1", &[("wA:p1", None)]))
-        .expect("an inventory shape");
+    let inventory =
+        serde_json::to_value(close_inventory("wA:t1", &["wA:p1"])).expect("an inventory shape");
     let uncertain =
         scripted_socket(
             &sandbox.root,
@@ -11363,6 +11294,26 @@ fn a_created_container_is_focused_after_it_is_recorded() {
         backend.focused(),
         vec![Target::Pane("wA:p1".into())],
         "an unfocused creation focuses nothing"
+    );
+
+    // A workspace is focused by switching to it, which only a separate focus can do.
+    let workspace = client.call(
+        "topology.create",
+        json!({"request": {"kind": "workspace"}, "requester": "test"}),
+    );
+    assert_eq!(
+        result_record(&workspace)["outcome"],
+        "completed",
+        "{workspace}"
+    );
+    let created = result_record(&workspace)["created"]["id"]
+        .as_str()
+        .expect("the created workspace")
+        .to_string();
+    assert_eq!(
+        backend.focused(),
+        vec![Target::Pane("wA:p1".into()), Target::Workspace(created)],
+        "the workspace the creation named is what is focused"
     );
     daemon.stop();
 }
@@ -12620,7 +12571,7 @@ fn the_dashboard_client_dispatches_container_controls_under_the_callers_id() {
                 container_id: container.container_id.clone(),
                 frozen: json!({
                     "target": {"pane": "wA:p2"},
-                    "identity": {"pane": {"pane_id": "wA:p2", "occupant": null}},
+                    "identity": {"pane": {"pane_id": "wA:p2"}},
                 }),
             },
             &AtomicBool::new(false),
@@ -12650,7 +12601,7 @@ fn the_dashboard_client_dispatches_container_controls_under_the_callers_id() {
                 container_id: container.container_id.clone(),
                 frozen: json!({
                     "target": {"pane": "wA:p2"},
-                    "identity": {"pane": {"pane_id": "wA:p2", "occupant": null}},
+                    "identity": {"pane": {"pane_id": "wA:p2"}},
                 }),
             },
             &AtomicBool::new(false),

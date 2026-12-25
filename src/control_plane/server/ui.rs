@@ -97,7 +97,7 @@ pub(super) fn execute(
                 Action::Create {
                     request: crate::runtime::CreateRequest::Workspace {
                         directory: Some(path.clone()),
-                        focus: Some(false),
+                        focus: None,
                     },
                     label: Some(crate::project::project_name(std::path::Path::new(path))),
                     recipe: None,

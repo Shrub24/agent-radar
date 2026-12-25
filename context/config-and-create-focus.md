@@ -32,9 +32,11 @@ would duplicate that logic and make "what did this create do" depend on the flag
 
 **Consequences.** The focus is a separate effect: a refused or unknown focus is
 reported on the creation's record but never changes its outcome and never repeats
-the create, which has already happened. Workspace creation stays unfocused
-because tmux refuses to create a session and switch a client in one command.
-Tab creation focuses its first pane. A successful focus publishes no outcome —
+the create, which has already happened. A workspace creation is followed by a
+switch to the new workspace, which is the only way tmux focuses a session: it
+cannot create one and switch a client in one command. Tab creation focuses its
+first pane. The dashboard's own creations (`a`, `A`, `L`) send no focus field,
+so `focus_created` decides all three; a child agent's pane is created unfocused. A successful focus publishes no outcome —
 it changes nothing in the tree, so the dashboard's message is not replaced by
 "completed"; a refusal is published, because that is the answer that says nothing
 moved. `focus_created` lives in `[server]` rather than `[agents]` because it

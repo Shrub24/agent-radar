@@ -69,6 +69,7 @@ pub(super) fn spawn_sweeper(
                 }
                 // One inventory read serves both the pane evidence a bound launch
                 // needs and the topology reconciliation, so a pass costs one listing.
+                let listed_at = unix_millis();
                 let observation = observed_inventory(&core);
                 let serving = {
                     let core = locked(&core);
@@ -102,6 +103,7 @@ pub(super) fn spawn_sweeper(
                     &registry,
                     &verification,
                     observation,
+                    listed_at,
                     &mut reconcile_after,
                 ) {
                     tracing::error!(%error, "topology reconciliation failed");
@@ -358,6 +360,7 @@ pub(super) fn reconcile_topology(
     registry: &Arc<Registry>,
     verification: &Arc<VerificationBudget>,
     observation: Option<FleetObservation>,
+    listed_at: i64,
     reconcile_after: &mut Option<String>,
 ) -> Result<(), String> {
     let (backend, verifier, stopping) = {
@@ -371,24 +374,13 @@ pub(super) fn reconcile_topology(
     let Some(backend) = backend else {
         return Ok(());
     };
-    // A creation records the container it made after the place exists. Reconciling
-    // against an inventory read before that would observe the new place missing,
-    // so the pass waits for it.
-    if locked(core)
-        .store
-        .unfinished()?
-        .iter()
-        .any(|record| record.method == "topology.create")
-    {
-        return Ok(());
-    }
     let Some(observation) = observation else {
         return Ok(());
     };
     let incarnation = serving_identity(&backend, &verifier, &stopping, verification);
     let inventory =
         containers::Inventory::from_observation(&observation, &backend.identity(), incarnation);
-    let at = store::format_millis(unix_millis());
+    let at = store::format_millis(listed_at);
     // Observation is not one-time: a recorded container is re-observed whether or
     // not the server changed, one bounded page per pass, resuming where the last
     // pass stopped so every container is reached in turn.

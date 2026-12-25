@@ -586,3 +586,33 @@ A retire that finds the launch's pane still running, within the launch deadline 
 **Reason:** a supervisor reports its program's end, which is a verified exit, before it exits itself. With withdrawal at the exit, a sweep could judge the pane in that window, find it running and record it kept, which is final, so the pane leaked. Without the lock, a cancel and a pass could both read the launch as unrevoked, and the second revoke failed the cancel with "invalid lifecycle transition".
 
 **Rejected alternative:** a short bounded wait for the pane to die before judging it. Rejected: any fixed wait is a guess at the supervisor's exit latency, and the next pass already retries.
+
+## A topology pass judges only containers recorded before its listing
+
+**Id:** c646c2a2-1723-4730-8c94-db7bf2fe5189
+**Type:** decision
+**Status:** active
+**Evidence:** confirmed
+**Source:** a workspace created with `A` retired as gone 62 ms after it was recorded, so it showed as tmux's own name; traced 2026-12-25
+**Verification:** corroborated — `a_listing_older_than_a_record_does_not_retire_it`
+**Revisit when:** a creation records its container before the place exists
+
+A reconciliation is stamped with when its inventory was listed, and skips a container recorded at or after that time; the next pass judges it.
+
+**Reason:** a creation records its container only once the place exists, so a listing taken before the record cannot show the place. The pass used to skip only while a creation was unfinished, checked after the listing: a creation that finished between the two was judged against a listing that predated it and retired.
+
+## A close's frozen identity names panes and their registrations, never an agent's facts
+
+**Id:** e6baa09c-6ce3-4935-acfb-dd3e4cbd8e3e
+**Type:** decision
+**Status:** active
+**Evidence:** confirmed
+**Source:** closes of agent panes with no granted claim refused as "the selected place changed" every time, 2026-12-25
+**Verification:** corroborated — `a_backend_listing_is_compared_by_its_panes_alone`
+**Revisit when:** a backend reports agents in its own listing
+
+The frozen identity carries each pane and the registration the observation named in it. The daemon compares the panes with a fresh backend listing and the registrations with its own records of live executions placed in those panes.
+
+**Reason:** the identity also carried the agent the view showed (registration, session, run), compared against the backend listing. A tmux listing never names an agent, so any pane the view showed an agent in, and no claim's execution stood for, could never match and could never be closed. The test fakes listed agents, which hid it.
+
+**Rejected alternative:** a forced close after a refusal or a timeout. The refusal was a defect, not a state that needed overriding, and a force would bypass the fence that stops a replaced occupant from being closed.

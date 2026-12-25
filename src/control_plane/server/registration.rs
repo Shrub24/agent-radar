@@ -685,6 +685,7 @@ pub(super) fn registry_request(
                     &Refusal::new(Code::BackendUnavailable, "no mux backend is wired"),
                 );
             };
+            let at = store::format_millis(unix_millis());
             let Some(inventory) = observed_inventory(core) else {
                 return Response::refused(
                     &request.id,
@@ -710,7 +711,6 @@ pub(super) fn registry_request(
                 &backend.identity(),
                 incarnation,
             );
-            let at = store::format_millis(unix_millis());
             match containers::reconcile(&registry, &inventory, params.after.as_deref(), &at, limit)
             {
                 Ok(outcome) => respond(

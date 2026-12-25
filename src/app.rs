@@ -1899,6 +1899,17 @@ impl App {
     }
 
     /// Reads one key of the filter editor.
+    /// Pasted text is typed into a filter being edited and ignored otherwise: it
+    /// is text, never a sequence of commands.
+    pub fn handle_paste(&mut self, text: &str) {
+        if !self.filter_editing {
+            return;
+        }
+        let mut query = self.nav.filter_query().to_string();
+        query.extend(text.chars().filter(|c| !c.is_control()));
+        self.step(NavStep::SetFilter(query));
+    }
+
     fn handle_filter_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Esc => {
@@ -2092,6 +2103,24 @@ mod tests {
         assert_eq!(app.filter_query(), "jr");
         assert_eq!(app.detail_page(), page, "the pages did not move");
         assert_eq!(app.details_scroll(), 0, "nor did the page scroll");
+    }
+
+    #[test]
+    fn a_paste_is_filter_text_and_otherwise_does_nothing() {
+        let (_state, mut app) = fixture();
+        let rows = row_ids(&app);
+        app.handle_paste("dq\n");
+        assert_eq!(
+            app.filter_query(),
+            "",
+            "a paste outside entry is not a query"
+        );
+        assert_eq!(row_ids(&app), rows);
+
+        press(&mut app, KeyCode::Char('/'));
+        app.handle_paste("ag\nent");
+        assert_eq!(app.filter_query(), "agent", "its line breaks are not keys");
+        assert!(app.is_filter_editing());
     }
 
     #[test]

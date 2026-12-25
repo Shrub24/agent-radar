@@ -570,7 +570,7 @@ pub(crate) fn add_tab_plan(
             DomainAction::Create {
                 request: CreateRequest::Tab {
                     workspace_id: workspace_id.clone(),
-                    focus: Some(false),
+                    focus: None,
                 },
                 label: None,
                 recipe: None,
@@ -1066,6 +1066,10 @@ mod tests {
                 request.params.pointer("/request/workspace_id"),
                 Some(&serde_json::json!("wB")),
                 "{kind:?} adds to the workspace it lies in"
+            );
+            assert!(
+                request.params.pointer("/request/focus").is_none(),
+                "{kind:?} sends no focus field, so the daemon's focus_created applies"
             );
         }
     }

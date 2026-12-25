@@ -159,13 +159,12 @@ timeout — is stated on that line too, which clears on the next key press or af
 a few seconds. Nothing the focus path asks tmux for changes an agent, a pane's
 contents or a layout: it selects the window or the pane and nothing else.
 
-Adding a pane or a tab, and `L`, move the client to what they created, because a
+`A`, `a` and `L` move the client to the workspace or pane they created, because a
 create is dispatched unfocused and focused afterwards: `[server] focus_created`
 (default `true`) decides that, and a request may say otherwise. The focus is a
 second effect on a completed creation, so a refusal is reported without undoing
 or repeating the create; a completed focus says nothing, since moving a terminal
-changes nothing in the tree. Creating a workspace is unfocused, because tmux
-cannot create a session and switch a client to it in one command.
+changes nothing in the tree.
 
 
 ## Closing and restarting
